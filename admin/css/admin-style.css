@@ -527,6 +527,55 @@
 .terminal-line.system-line { color: #60a5fa; }
 
 /* Maintenance Tab Styling */
+.maintenance-progress-card {
+	box-shadow: 0 4px 15px rgba(79, 70, 229, 0.1) !important;
+	animation: fadeInSlide 0.3s ease-out;
+}
+
+@keyframes fadeInSlide {
+	from {
+		opacity: 0;
+		transform: translateY(-8px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+.maintenance-badge-running {
+	background: #fef3c7;
+	color: #d97706;
+	padding: 4px 10px;
+	border-radius: 6px;
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.5px;
+}
+
+.maintenance-badge-done {
+	background: #dcfce7;
+	color: #15803d;
+	padding: 4px 10px;
+	border-radius: 6px;
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.5px;
+}
+
+.maintenance-badge-error {
+	background: #fee2e2;
+	color: #dc2626;
+	padding: 4px 10px;
+	border-radius: 6px;
+	font-size: 11px;
+	font-weight: 700;
+	text-transform: uppercase;
+	letter-spacing: 0.5px;
+}
+
 .alert-maintenance-warning {
 	display: flex;
 	align-items: flex-start;

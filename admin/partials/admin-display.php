@@ -297,9 +297,45 @@ $settings = wp_parse_args(
 
 		<!-- TAB 3: MAINTENANCE & RESET -->
 		<div id="tab-maintenance" class="tab-content">
+
+			<!-- Real-time Maintenance Progress Box -->
+			<div id="maintenance-progress-box" class="prestashowoo-card maintenance-progress-card" style="display: none; border-left: 4px solid #4f46e5; background: #ffffff; margin-bottom: 24px;">
+				<div class="maintenance-progress-header" style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px;">
+					<div style="display: flex; align-items: center; gap: 10px;">
+						<span id="maintenance-progress-spinner" class="spinner is-active" style="float: none; margin: 0;"></span>
+						<strong id="maintenance-progress-title" style="font-size: 15px; color: #1e293b;">
+							<?php esc_html_e( 'Procesando eliminación...', 'prestashowoo-migration' ); ?>
+						</strong>
+					</div>
+					<span id="maintenance-progress-badge" class="maintenance-badge-running">
+						<?php esc_html_e( 'EN PROGRESO', 'prestashowoo-migration' ); ?>
+					</span>
+				</div>
+
+				<div class="stats-state-bar" style="margin-bottom: 14px; background: #f8fafc; padding: 10px 14px; border-radius: 8px; border: 1px solid #e2e8f0;">
+					<span><?php esc_html_e( 'Estado:', 'prestashowoo-migration' ); ?> <strong id="maintenance-status-msg" style="color: #4f46e5;"><?php esc_html_e( 'Calculando registros a eliminar...', 'prestashowoo-migration' ); ?></strong></span>
+					<span><?php esc_html_e( 'Eliminados:', 'prestashowoo-migration' ); ?> <strong id="maintenance-processed-count">0</strong> / <strong id="maintenance-total-count">Calculando...</strong></span>
+				</div>
+
+				<div class="progress-container" style="margin-bottom: 0;">
+					<div class="progress-bar-label">
+						<span id="maintenance-progress-entity-label"><?php esc_html_e( 'Progreso de eliminación', 'prestashowoo-migration' ); ?></span>
+						<span id="maintenance-progress-percentage" style="font-weight: 700; color: #4f46e5;">0%</span>
+					</div>
+					<div class="progress-bar-track" style="height: 12px;">
+						<div class="progress-bar-fill" id="maintenance-progress-bar-fill" style="width: 0%; background: linear-gradient(90deg, #ef4444 0%, #f59e0b 50%, #10b981 100%);"></div>
+					</div>
+				</div>
+			</div>
+
 			<!-- Selective Maintenance Card -->
 			<div class="prestashowoo-card" style="margin-bottom: 24px;">
-				<h2><span class="dashicons dashicons-trash"></span> <?php esc_html_e( 'Mantenimiento del Catálogo en WooCommerce (Limpieza Selectiva)', 'prestashowoo-migration' ); ?></h2>
+				<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+					<h2><span class="dashicons dashicons-trash" style="color: #0284c7;"></span> <?php esc_html_e( 'Mantenimiento del Catálogo en WooCommerce (Limpieza Selectiva)', 'prestashowoo-migration' ); ?></h2>
+					<span style="background: #e0f2fe; color: #0284c7; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
+						<?php esc_html_e( 'SEGURO · Solo importados de PrestaShop', 'prestashowoo-migration' ); ?>
+					</span>
+				</div>
 				<hr/>
 				<div class="alert-maintenance-warning">
 					<span class="dashicons dashicons-warning"></span>
@@ -360,7 +396,12 @@ $settings = wp_parse_args(
 
 			<!-- Absolute Reset Card -->
 			<div class="prestashowoo-card">
-				<h2><span class="dashicons dashicons-warning" style="color: #dc2626;"></span> <?php esc_html_e( 'Eliminación Completa de la Base de Datos (Reset WooCommerce)', 'prestashowoo-migration' ); ?></h2>
+				<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
+					<h2><span class="dashicons dashicons-warning" style="color: #dc2626;"></span> <?php esc_html_e( 'Eliminación Completa de la Base de Datos (Reset WooCommerce)', 'prestashowoo-migration' ); ?></h2>
+					<span style="background: #fee2e2; color: #dc2626; padding: 4px 10px; border-radius: 6px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px;">
+						<?php esc_html_e( 'PELIGRO · Vacía WooCommerce al Completo', 'prestashowoo-migration' ); ?>
+					</span>
+				</div>
 				<hr/>
 				<div class="alert-maintenance-warning" style="background: #fff5f5; border: 1px solid #feb2b2; color: #9b2c2c;">
 					<span class="dashicons dashicons-warning" style="color: #dc2626;"></span>

@@ -3,7 +3,7 @@
  * Plugin Name: PrestaWoo Migration PRO
  * Plugin URI:  https://github.com/your-repo/prestashowoo-migration
  * Description: Professional and modular migrator to import PrestaShop catalogs (1.6 to 8.x) into WooCommerce, optimized for CRM sync with unique SKUs and original source IDs.
- * Version:     1.0.1
+ * Version:     1.0.2
  * Author:      Senior Software Architect
  * Author URI:  https://your-portfolio.com
  * License:     GPL2

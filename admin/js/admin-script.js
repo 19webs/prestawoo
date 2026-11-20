@@ -536,14 +536,32 @@ jQuery(document).ready(function($) {
 			return;
 		}
 
-		// Switch to migration tab to show console terminal and progress bar
-		$('.prestashowoo-tabs-nav a[data-tab="tab-migration"]').trigger('click');
-
 		const $btn = $(this);
-		$btn.prop('disabled', true).css('opacity', '0.5');
+		cleanupOriginBtn = $btn;
+
+		// Button loading feedback
+		const origHtml = $btn.html();
+		$btn.data('orig-html', origHtml);
+		$btn.html('<span class="spinner is-active" style="float:none; margin:0 5px 0 0; vertical-align:middle;"></span> Eliminando...');
+
+		// Disable buttons
+		$('.purge-trigger-btn, .reset-trigger-btn').prop('disabled', true).css('opacity', '0.6');
+		$btn.css('opacity', '1');
+
+		// Show and configure maintenance progress card
+		$('#maintenance-progress-box').slideDown(250);
+		$('#maintenance-progress-spinner').addClass('is-active');
+		$('#maintenance-progress-title').text(entity === 'all' ? 'Limpiando todos los datos migrados de PrestaShop...' : `Limpiando registros migrados de "${entity}"...`);
+		$('#maintenance-progress-badge').removeClass('maintenance-badge-done maintenance-badge-error').addClass('maintenance-badge-running').text('EN PROGRESO');
+		$('#maintenance-status-msg').text('Calculando registros a eliminar...');
+		$('#maintenance-processed-count').text(0);
+		$('#maintenance-total-count').text('Calculando...');
+		$('#maintenance-progress-percentage').text('0%');
+		$('#maintenance-progress-bar-fill').css('width', '0%');
+
 		appendTerminal(`[Maintenance] Iniciando purga de datos migrados: "${entity}"...`, 'warning-line');
 
-		// UI transitions.
+		// General form controls disabling
 		$startBtn.prop('disabled', true);
 		$testConnBtn.prop('disabled', true);
 		$form.find('input, select, button').prop('disabled', true);
@@ -557,7 +575,6 @@ jQuery(document).ready(function($) {
 		cleanupQueue = entitiesToClean;
 		cleanupTotal = 0;
 		cleanupProcessed = 0;
-		cleanupOriginBtn = $btn;
 
 		updateProgressBar(0);
 		$('#stat-processed').text(0);
@@ -580,12 +597,21 @@ jQuery(document).ready(function($) {
 			if (pendingQueries.length === 0) {
 				cleanupTotal = totalSum;
 				$('#stat-target-total').text(cleanupTotal);
+				$('#maintenance-total-count').text(cleanupTotal);
+
 				if (cleanupTotal === 0) {
 					appendTerminal('[Maintenance] No hay registros migrados que eliminar para las entidades seleccionadas.', 'success-line');
+					$('#maintenance-status-msg').text('No se encontraron registros migrados que eliminar.');
+					$('#maintenance-progress-spinner').removeClass('is-active');
+					$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-done').text('SIN REGISTROS');
+					$('#maintenance-progress-percentage').text('100%');
+					$('#maintenance-progress-bar-fill').css('width', '100%');
 					resetCleanupUI();
 					return;
 				}
+
 				appendTerminal(`[Maintenance] Total de registros a eliminar: ${cleanupTotal}. Iniciando eliminación por lotes...`, 'warning-line');
+				$('#maintenance-status-msg').text(`Iniciando eliminación de ${cleanupTotal} elementos...`);
 				runCleanupBatch();
 				return;
 			}
@@ -624,6 +650,7 @@ jQuery(document).ready(function($) {
 
 		const currentEntity = cleanupQueue[0];
 		appendTerminal(`[Maintenance] Eliminando lote de "${currentEntity}"...`, 'warning-line');
+		$('#maintenance-status-msg').text(`Eliminando lote de "${currentEntity}"...`);
 
 		$.ajax({
 			url: prestashowoo_ajax.ajax_url,
@@ -639,6 +666,7 @@ jQuery(document).ready(function($) {
 					const data = response.data;
 					cleanupProcessed += data.deleted;
 					$('#stat-processed').text(cleanupProcessed);
+					$('#maintenance-processed-count').text(cleanupProcessed);
 
 					let percentage = 0;
 					if (cleanupTotal > 0) {
@@ -646,6 +674,8 @@ jQuery(document).ready(function($) {
 						if (percentage > 100) percentage = 100;
 					}
 					updateProgressBar(percentage);
+					$('#maintenance-progress-percentage').text(percentage + '%');
+					$('#maintenance-progress-bar-fill').css('width', percentage + '%');
 
 					if (data.done) {
 						appendTerminal(`[Maintenance] Finalizada la eliminación de la entidad: ${currentEntity}`, 'success-line');
@@ -655,11 +685,17 @@ jQuery(document).ready(function($) {
 					setTimeout(runCleanupBatch, 300);
 				} else {
 					appendTerminal('[Error] El lote de limpieza falló: ' + response.data.message, 'error-line');
+					$('#maintenance-status-msg').html('<span style="color:#dc2626; font-weight:600;">Error: ' + response.data.message + '</span>');
+					$('#maintenance-progress-spinner').removeClass('is-active');
+					$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-error').text('ERROR');
 					resetCleanupUI();
 				}
 			},
 			error: function() {
 				appendTerminal('[Error] La petición de limpieza de lote ha fallado.', 'error-line');
+				$('#maintenance-status-msg').html('<span style="color:#dc2626; font-weight:600;">Error en la petición AJAX de limpieza.</span>');
+				$('#maintenance-progress-spinner').removeClass('is-active');
+				$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-error').text('ERROR');
 				resetCleanupUI();
 			}
 		});
@@ -668,12 +704,18 @@ jQuery(document).ready(function($) {
 	function finishCleanup() {
 		resetCleanupUI();
 		appendTerminal('[Maintenance] Limpieza selectiva completada con éxito.', 'success-line');
+		$('#maintenance-status-msg').html('<span style="color:#15803d; font-weight:600;">✓ Limpieza selectiva completada con éxito. Registros eliminados: ' + cleanupProcessed + '</span>');
+		$('#maintenance-progress-spinner').removeClass('is-active');
+		$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-done').text('COMPLETADO');
+		$('#maintenance-progress-percentage').text('100%');
+		$('#maintenance-progress-bar-fill').css('width', '100%');
 		retrieveCatalogStats();
 	}
 
 	function resetCleanupUI() {
-		if (cleanupOriginBtn) {
-			cleanupOriginBtn.prop('disabled', false).css('opacity', '1');
+		$('.purge-trigger-btn, .reset-trigger-btn').prop('disabled', false).css('opacity', '1');
+		if (cleanupOriginBtn && cleanupOriginBtn.data('orig-html')) {
+			cleanupOriginBtn.html(cleanupOriginBtn.data('orig-html'));
 		}
 		$startBtn.prop('disabled', false);
 		$testConnBtn.prop('disabled', false);
@@ -709,11 +751,29 @@ jQuery(document).ready(function($) {
 			return;
 		}
 
-		// Switch to migration tab to show console terminal and progress bar
-		$('.prestashowoo-tabs-nav a[data-tab="tab-migration"]').trigger('click');
-
 		const $btn = $(this);
-		$btn.prop('disabled', true).css('opacity', '0.5');
+		resetOriginBtn = $btn;
+
+		// Button loading feedback
+		const origHtml = $btn.html();
+		$btn.data('orig-html', origHtml);
+		$btn.html('<span class="spinner is-active" style="float:none; margin:0 5px 0 0; vertical-align:middle;"></span> Vaciando...');
+
+		// Disable buttons
+		$('.purge-trigger-btn, .reset-trigger-btn').prop('disabled', true).css('opacity', '0.6');
+		$btn.css('opacity', '1');
+
+		// Show and configure maintenance progress card
+		$('#maintenance-progress-box').slideDown(250);
+		$('#maintenance-progress-spinner').addClass('is-active');
+		$('#maintenance-progress-title').text(entity === 'all' ? 'Vaciando toda la tienda WooCommerce (Reset Completo)...' : `Vaciando todos los registros de "${entity}" en WooCommerce...`);
+		$('#maintenance-progress-badge').removeClass('maintenance-badge-done maintenance-badge-error').addClass('maintenance-badge-running').text('EN PROGRESO');
+		$('#maintenance-status-msg').text('Calculando total de elementos en la tienda...');
+		$('#maintenance-processed-count').text(0);
+		$('#maintenance-total-count').text('Calculando...');
+		$('#maintenance-progress-percentage').text('0%');
+		$('#maintenance-progress-bar-fill').css('width', '0%');
+
 		appendTerminal(`[Reset Store] Iniciando vaciado completo: "${entity}"...`, 'error-line');
 
 		// UI transitions.
@@ -730,7 +790,6 @@ jQuery(document).ready(function($) {
 		resetQueue = entitiesToReset;
 		resetTotal = 0;
 		resetProcessed = 0;
-		resetOriginBtn = $btn;
 
 		updateProgressBar(0);
 		$('#stat-processed').text(0);
@@ -753,12 +812,21 @@ jQuery(document).ready(function($) {
 			if (pendingQueries.length === 0) {
 				resetTotal = totalSum;
 				$('#stat-target-total').text(resetTotal);
+				$('#maintenance-total-count').text(resetTotal);
+
 				if (resetTotal === 0) {
 					appendTerminal('[Reset Store] No hay registros que eliminar en WooCommerce.', 'success-line');
+					$('#maintenance-status-msg').text('No se encontraron registros para eliminar en la tienda.');
+					$('#maintenance-progress-spinner').removeClass('is-active');
+					$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-done').text('TIENDA VACÍA');
+					$('#maintenance-progress-percentage').text('100%');
+					$('#maintenance-progress-bar-fill').css('width', '100%');
 					resetResetUI();
 					return;
 				}
+
 				appendTerminal(`[Reset Store] Total de registros a eliminar de WooCommerce: ${resetTotal}. Iniciando vaciado por lotes...`, 'error-line');
+				$('#maintenance-status-msg').text(`Iniciando vaciado de ${resetTotal} elementos...`);
 				runResetBatch();
 				return;
 			}
@@ -797,6 +865,7 @@ jQuery(document).ready(function($) {
 
 		const currentEntity = resetQueue[0];
 		appendTerminal(`[Reset Store] Vaciando lote de "${currentEntity}" de WooCommerce...`, 'error-line');
+		$('#maintenance-status-msg').text(`Vaciando lote de "${currentEntity}"...`);
 
 		$.ajax({
 			url: prestashowoo_ajax.ajax_url,
@@ -812,6 +881,7 @@ jQuery(document).ready(function($) {
 					const data = response.data;
 					resetProcessed += data.deleted;
 					$('#stat-processed').text(resetProcessed);
+					$('#maintenance-processed-count').text(resetProcessed);
 
 					let percentage = 0;
 					if (resetTotal > 0) {
@@ -819,6 +889,8 @@ jQuery(document).ready(function($) {
 						if (percentage > 100) percentage = 100;
 					}
 					updateProgressBar(percentage);
+					$('#maintenance-progress-percentage').text(percentage + '%');
+					$('#maintenance-progress-bar-fill').css('width', percentage + '%');
 
 					if (data.done) {
 						appendTerminal(`[Reset Store] Finalizado el vaciado completo de la entidad: ${currentEntity}`, 'success-line');
@@ -828,11 +900,17 @@ jQuery(document).ready(function($) {
 					setTimeout(runResetBatch, 300);
 				} else {
 					appendTerminal('[Error] El lote de vaciado falló: ' + response.data.message, 'error-line');
+					$('#maintenance-status-msg').html('<span style="color:#dc2626; font-weight:600;">Error: ' + response.data.message + '</span>');
+					$('#maintenance-progress-spinner').removeClass('is-active');
+					$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-error').text('ERROR');
 					resetResetUI();
 				}
 			},
 			error: function() {
 				appendTerminal('[Error] La petición de vaciado de lote ha fallado.', 'error-line');
+				$('#maintenance-status-msg').html('<span style="color:#dc2626; font-weight:600;">Error en la petición AJAX de vaciado.</span>');
+				$('#maintenance-progress-spinner').removeClass('is-active');
+				$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-error').text('ERROR');
 				resetResetUI();
 			}
 		});
@@ -841,12 +919,18 @@ jQuery(document).ready(function($) {
 	function finishReset() {
 		resetResetUI();
 		appendTerminal('[Reset Store] Vaciado total de WooCommerce completado con éxito.', 'success-line');
+		$('#maintenance-status-msg').html('<span style="color:#15803d; font-weight:600;">✓ Vaciado total completado con éxito. Registros eliminados: ' + resetProcessed + '</span>');
+		$('#maintenance-progress-spinner').removeClass('is-active');
+		$('#maintenance-progress-badge').removeClass('maintenance-badge-running').addClass('maintenance-badge-done').text('COMPLETADO');
+		$('#maintenance-progress-percentage').text('100%');
+		$('#maintenance-progress-bar-fill').css('width', '100%');
 		retrieveCatalogStats();
 	}
 
 	function resetResetUI() {
-		if (resetOriginBtn) {
-			resetOriginBtn.prop('disabled', false).css('opacity', '1');
+		$('.purge-trigger-btn, .reset-trigger-btn').prop('disabled', false).css('opacity', '1');
+		if (resetOriginBtn && resetOriginBtn.data('orig-html')) {
+			resetOriginBtn.html(resetOriginBtn.data('orig-html'));
 		}
 		$startBtn.prop('disabled', false);
 		$testConnBtn.prop('disabled', false);
