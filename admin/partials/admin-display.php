@@ -34,6 +34,35 @@ $settings = wp_parse_args(
 		'import_images'    => '1',
 	)
 );
+$new_version     = '';
+$release         = false;
+$update_err      = '';
+$plugin_slug     = defined( 'PRESTAWOO_MIGRATION_BASENAME' ) ? PRESTAWOO_MIGRATION_BASENAME : 'prestawoo/prestashowoo-migration.php';
+$current_version = defined( 'PRESTAWOO_MIGRATION_VERSION' ) ? PRESTAWOO_MIGRATION_VERSION : '1.0.2';
+
+if ( class_exists( 'PrestaWoo_Updater' ) ) {
+	$updater     = PrestaWoo_Updater::get_instance();
+	$plugin_slug = $updater->get_plugin_slug();
+	$release     = $updater->get_latest_github_release();
+	if ( $release && isset( $release['version'] ) ) {
+		$new_version = $release['version'];
+	} else {
+		$update_err = $updater->get_last_error();
+	}
+}
+
+$has_update      = ! empty( $new_version ) && version_compare( $current_version, $new_version, '<' );
+$force_check_url = add_query_arg(
+	array(
+		'page'                          => 'prestashowoo-migration',
+		'prestashowoo_force_update_check' => '1',
+	),
+	admin_url( 'admin.php' )
+);
+$upgrade_url = wp_nonce_url(
+	self_admin_url( 'update.php?action=upgrade-plugin&plugin=' . rawurlencode( $plugin_slug ) ),
+	'upgrade-plugin_' . $plugin_slug
+);
 ?>
 
 <div class="wrap prestashowoo-wrap">
@@ -41,15 +70,66 @@ $settings = wp_parse_args(
 		<div class="logo-area">
 			<span class="dashicons dashicons-update icon-glow"></span>
 			<div>
-				<h1><?php esc_html_e( 'PrestaWoo Migration PRO', 'prestashowoo-migration' ); ?></h1>
+				<h1 style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+					<?php esc_html_e( 'PrestaWoo Migration PRO', 'prestashowoo-migration' ); ?>
+					<span class="prestashowoo-version-badge">v<?php echo esc_html( $current_version ); ?></span>
+				</h1>
 				<p class="description"><?php esc_html_e( 'Enterprise-grade PrestaShop-to-WooCommerce catalog sync bridge.', 'prestashowoo-migration' ); ?></p>
 			</div>
 		</div>
-		<div class="badge-status-system">
-			<span class="indicator offline" id="connection-indicator"></span>
-			<span id="connection-indicator-text"><?php esc_html_e( 'PrestaShop Connection: Disconnected', 'prestashowoo-migration' ); ?></span>
+		<div class="prestashowoo-header-actions">
+			<div class="badge-status-system">
+				<span class="indicator offline" id="connection-indicator"></span>
+				<span id="connection-indicator-text"><?php esc_html_e( 'PrestaShop Connection: Disconnected', 'prestashowoo-migration' ); ?></span>
+			</div>
+
+			<!-- Bloque de Actualización de GitHub -->
+			<div id="prestashowoo_updater_header_container">
+				<div id="prestashowoo_updater_widget_status">
+					<?php if ( $has_update ) : ?>
+						<span class="updater-status-update-title"><?php esc_html_e( '¡Nueva versión disponible!', 'prestashowoo-migration' ); ?></span>
+						<?php printf( esc_html__( 'Última versión: %s', 'prestashowoo-migration' ), '<strong>v' . esc_html( $new_version ) . '</strong>' ); ?>
+					<?php elseif ( $release ) : ?>
+						<span class="updater-status-ok">
+							<span class="updater-dot-ok"></span>
+							<?php esc_html_e( 'Plugin actualizado', 'prestashowoo-migration' ); ?>
+						</span>
+					<?php else : ?>
+						<span class="updater-status-neutral">
+							<?php printf( esc_html__( 'Versión actual: v%s', 'prestashowoo-migration' ), esc_html( $current_version ) ); ?>
+						</span>
+					<?php endif; ?>
+				</div>
+				<div id="prestashowoo_updater_widget_action">
+					<?php if ( $has_update ) : ?>
+						<a href="<?php echo esc_url( $upgrade_url ); ?>" class="button button-primary updater-btn-upgrade">
+							<?php esc_html_e( 'Actualizar ahora', 'prestashowoo-migration' ); ?>
+						</a>
+					<?php else : ?>
+						<a href="<?php echo esc_url( $force_check_url ); ?>" id="prestashowoo_force_update_check_btn" class="button button-secondary updater-btn-check">
+							<?php esc_html_e( 'Comprobar versión', 'prestashowoo-migration' ); ?>
+						</a>
+					<?php endif; ?>
+				</div>
+			</div>
 		</div>
 	</header>
+
+	<?php if ( isset( $_GET['prestashowoo_update_checked'] ) ) : // phpcs:ignore WordPress.Security.NonceVerification.Recommended ?>
+		<?php if ( $has_update ) : ?>
+			<div class="notice notice-warning is-dismissible">
+				<p><strong><?php printf( esc_html__( 'Nueva versión disponible en GitHub: v%s. Pulsa "Actualizar ahora" para instalarla.', 'prestashowoo-migration' ), esc_html( $new_version ) ); ?></strong></p>
+			</div>
+		<?php elseif ( $release ) : ?>
+			<div class="notice notice-success is-dismissible">
+				<p><strong><?php printf( esc_html__( 'PrestaWoo Migration PRO está actualizado a la última versión (v%s).', 'prestashowoo-migration' ), esc_html( $current_version ) ); ?></strong></p>
+			</div>
+		<?php else : ?>
+			<div class="notice notice-warning is-dismissible">
+				<p><strong><?php echo esc_html( ! empty( $update_err ) ? $update_err : __( 'No se pudo consultar GitHub en este momento.', 'prestashowoo-migration' ) ); ?></strong></p>
+			</div>
+		<?php endif; ?>
+	<?php endif; ?>
 
 	<?php if ( isset( $_GET['settings-updated'] ) && $_GET['settings-updated'] ) : ?>
 		<div class="notice notice-success is-dismissible">
@@ -71,8 +151,11 @@ $settings = wp_parse_args(
 		<a href="#" class="tab-link" data-tab="tab-global-config">
 			<span class="dashicons dashicons-admin-generic"></span> <?php esc_html_e( '4. Configuración Global', 'prestashowoo-migration' ); ?>
 		</a>
+		<a href="#" class="tab-link" data-tab="tab-invoices">
+			<span class="dashicons dashicons-media-spreadsheet"></span> <?php esc_html_e( '5. Exportar Datos CSV', 'prestashowoo-migration' ); ?>
+		</a>
 		<a href="#" class="tab-link" data-tab="tab-redirects">
-			<span class="dashicons dashicons-admin-links"></span> <?php esc_html_e( '5. Redirecciones 301', 'prestashowoo-migration' ); ?>
+			<span class="dashicons dashicons-admin-links"></span> <?php esc_html_e( '6. Redirecciones 301', 'prestashowoo-migration' ); ?>
 		</a>
 	</nav>
 
@@ -237,6 +320,29 @@ $settings = wp_parse_args(
 				<div class="prestashowoo-card">
 					<h2><span class="dashicons dashicons-performance"></span> <?php esc_html_e( 'Consola de Sincronización', 'prestashowoo-migration' ); ?></h2>
 					<hr/>
+
+					<!-- Checkpoint Recovery / Resume Banner -->
+					<div id="sync-resume-banner" class="sync-resume-card" style="display: none; background: #eff6ff; border: 1px solid #bfdbfe; border-left: 5px solid #2563eb; border-radius: 12px; padding: 18px 20px; margin-bottom: 22px; box-shadow: 0 4px 15px rgba(37,99,235,0.08);">
+						<div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 14px;">
+							<div style="display: flex; align-items: flex-start; gap: 14px; max-width: 60%;">
+								<span class="dashicons dashicons-backup" style="font-size: 30px; width: 30px; height: 30px; color: #2563eb; margin-top: 2px;"></span>
+								<div>
+									<strong style="color: #1e40af; font-size: 14px;"><?php esc_html_e( '¡Punto de restauración detectado!', 'prestashowoo-migration' ); ?></strong>
+									<p id="sync-resume-details" style="margin: 4px 0 0 0; color: #1e3a8a; font-size: 13px; line-height: 1.4;">
+										<?php esc_html_e( 'Se encontró una sincronización previa interrumpida.', 'prestashowoo-migration' ); ?>
+									</p>
+								</div>
+							</div>
+							<div style="display: flex; gap: 10px; align-items: center;">
+								<button type="button" id="prestashowoo-resume-btn" class="button button-primary" style="background: #2563eb !important; border: none !important; font-weight: 600; padding: 6px 14px; box-shadow: 0 4px 10px rgba(37,99,235,0.25); display: inline-flex; align-items: center; gap: 6px;">
+									<span class="dashicons dashicons-controls-play" style="font-size: 16px; width: 16px; height: 16px;"></span> <?php esc_html_e( 'Reanudar desde donde iba', 'prestashowoo-migration' ); ?>
+								</button>
+								<button type="button" id="prestashowoo-discard-checkpoint-btn" class="button button-secondary" style="color: #64748b; font-size: 12px; padding: 6px 12px; display: inline-flex; align-items: center; gap: 4px;">
+									<span class="dashicons dashicons-trash" style="font-size: 15px; width: 15px; height: 15px;"></span> <?php esc_html_e( 'Empezar de nuevo', 'prestashowoo-migration' ); ?>
+								</button>
+							</div>
+						</div>
+					</div>
 
 					<!-- Multi-Entity Stats Bar -->
 					<div class="stats-overview-grid">
@@ -523,7 +629,260 @@ $settings = wp_parse_args(
 			</div>
 		</div>
 
-		<!-- TAB 5: REDIRECTS -->
+		<!-- TAB 5: UNIFIED CSV EXPORT CENTER -->
+		<div id="tab-invoices" class="tab-content">
+			<div class="prestashowoo-card" style="max-width: 850px;">
+				<h2><span class="dashicons dashicons-media-spreadsheet" style="color: #0284c7;"></span> <?php esc_html_e( 'Centro de Exportación Directa a CSV', 'prestashowoo-migration' ); ?></h2>
+				<hr/>
+				<p class="description-large">
+					<?php esc_html_e( 'Exporta directamente archivos CSV oficiales y completos desde tu base de datos de PrestaShop para conservar tu histórico contable, precios de coste, márgenes comerciales, stock y pedidos sin límites de WooCommerce.', 'prestashowoo-migration' ); ?>
+				</p>
+
+				<!-- Selector de tipo de exportación -->
+				<div style="margin: 24px 0 24px 0; background: #f8fafc; padding: 18px 22px; border-radius: 12px; border: 1px solid #cbd5e1; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+					<label for="export_entity_selector" style="font-size: 14px; font-weight: 700; color: #1e293b; display: block; margin-bottom: 8px;">
+						<span class="dashicons dashicons-category" style="vertical-align: middle; color: #0284c7;"></span> <?php esc_html_e( '¿Qué deseas exportar a CSV?', 'prestashowoo-migration' ); ?>
+					</label>
+					<select id="export_entity_selector" style="font-size: 14px; padding: 6px 14px; height: 42px; max-width: 520px; width: 100%; border-radius: 8px; border: 1px solid #94a3b8; font-weight: 600; color: #0f172a; background: #ffffff;">
+						<option value="products" selected><?php esc_html_e( '📦 Catálogo de Productos (Precios de Coste, Stock, PVP y Márgenes)', 'prestashowoo-migration' ); ?></option>
+						<option value="invoices"><?php esc_html_e( '🧾 Facturas Fiscales Oficiales (Histórico Contable e IVA)', 'prestashowoo-migration' ); ?></option>
+						<option value="orders"><?php esc_html_e( '🛍️ Histórico de Pedidos Completo (Clientes, Estados y Totales)', 'prestashowoo-migration' ); ?></option>
+					</select>
+				</div>
+
+				<!-- ============================================== -->
+				<!-- PANEL 1: PRODUCTOS CON PRECIO DE COSTE Y STOCK -->
+				<!-- ============================================== -->
+				<div id="export-panel-products" class="export-entity-panel">
+					<div style="background: #f0fdf4; border: 1px solid #bbf7d0; border-radius: 8px; padding: 12px 16px; margin-bottom: 20px;">
+						<p style="margin: 0; color: #166534; font-size: 13px; line-height: 1.5;">
+							<span class="dashicons dashicons-yes-alt" style="color: #16a34a; vertical-align: middle;"></span>
+							<strong><?php esc_html_e( 'Incluye Precios de Coste de PrestaShop:', 'prestashowoo-migration' ); ?></strong>
+							<?php esc_html_e( 'Al no gestionar WooCommerce precios de coste de forma nativa, este exportador extrae el "wholesale_price", PVP sin/con IVA, % impuesto, margen unitario (€ y %), stock real y variaciones para tu contabilidad y gestión de compras.', 'prestashowoo-migration' ); ?>
+						</p>
+					</div>
+
+					<div class="form-group" style="margin-top: 16px;">
+						<label style="font-weight: 600;"><?php esc_html_e( 'Opciones de exportación de catálogo:', 'prestashowoo-migration' ); ?></label>
+						<div style="display: flex; flex-direction: column; gap: 8px; margin-top: 8px;">
+							<label style="display: inline-flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+								<input type="checkbox" id="product_export_active_only" value="1" />
+								<?php esc_html_e( 'Exportar únicamente productos activos (excluir desactivados)', 'prestashowoo-migration' ); ?>
+							</label>
+							<label style="display: inline-flex; align-items: center; gap: 8px; font-weight: normal; cursor: pointer;">
+								<input type="checkbox" id="product_export_include_combinations" value="1" checked />
+								<?php esc_html_e( 'Incluir desglose de combinaciones / variaciones (con su coste y stock individual)', 'prestashowoo-migration' ); ?>
+							</label>
+						</div>
+					</div>
+
+					<!-- Resumen Previo en Vivo de Productos -->
+					<div id="product-stats-card" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 24px 0;">
+						<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+							<strong style="color: #1e293b; font-size: 14px; display: flex; align-items: center; gap: 6px;">
+								<span class="dashicons dashicons-chart-bar" style="color: #10b981;"></span> <?php esc_html_e( 'Resumen del Catálogo en PrestaShop:', 'prestashowoo-migration' ); ?>
+							</strong>
+							<button type="button" id="btn-count-products" class="button button-secondary" style="font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
+								<span class="dashicons dashicons-update" style="font-size: 14px; width: 14px; height: 14px;"></span> <?php esc_html_e( 'Calcular / Comprobar Catálogo', 'prestashowoo-migration' ); ?>
+							</button>
+						</div>
+
+						<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px;">
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Total Productos', 'prestashowoo-migration' ); ?></span>
+								<strong id="prod-stat-total" style="font-size: 20px; color: #0284c7;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Productos Activos', 'prestashowoo-migration' ); ?></span>
+								<strong id="prod-stat-active" style="font-size: 20px; color: #10b981;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Combinaciones', 'prestashowoo-migration' ); ?></span>
+								<strong id="prod-stat-combs" style="font-size: 20px; color: #6366f1;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Stock Disponible', 'prestashowoo-migration' ); ?></span>
+								<strong id="prod-stat-stock" style="font-size: 20px; color: #334155;">—</strong>
+							</div>
+						</div>
+					</div>
+
+					<div class="form-buttons" style="margin-top: 24px;">
+						<button type="button" id="btn-download-products-csv" data-base-url="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=prestashowoo_export_products_csv' ), 'prestashowoo_export_products_csv_nonce' ) ); ?>" class="button button-primary action-btn" style="background: #10b981 !important; border: none !important; box-shadow: 0 4px 12px rgba(16,185,129,0.25) !important; display: inline-flex; align-items: center; gap: 8px; font-size: 15px; padding: 12px 24px !important;">
+							<span class="dashicons dashicons-download" style="font-size: 18px; width: 18px; height: 18px;"></span><?php esc_html_e( 'Descargar CSV de Productos con Precios de Coste', 'prestashowoo-migration' ); ?>
+						</button>
+					</div>
+
+					<div style="margin-top: 36px; padding-top: 24px; border-top: 1px solid #f1f5f9;">
+						<h3 style="font-size: 14px; color: #334155; margin-bottom: 12px;"><span class="dashicons dashicons-info" style="color: #64748b;"></span> <?php esc_html_e( 'Campos incluidos en el CSV de Productos:', 'prestashowoo-migration' ); ?></h3>
+						<div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; font-size: 12px; color: #475569; line-height: 1.6;">
+							<ul style="margin: 0; padding-left: 20px; list-style-type: disc;">
+								<li><strong><?php esc_html_e( 'Identificación y Catálogo:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'ID Producto, ID Variación, Tipo (Simple / Variable / Variación), Nombre, Atributos de Variación, Referencia, Ref. Proveedor, Código EAN13, Código UPC, Marca y Categoría Principal.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Costes y Precios:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'Precio Coste Sin IVA (wholesale_price), PVP Venta Sin IVA, % IVA aplicado, PVP Venta Con IVA, Margen Comercial en Euros y Margen Comercial en Porcentaje.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Inventario y Estado:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'Stock Disponible por producto y variación, Peso (kg), Estado (Activo/Inactivo), Fecha Creación y Modificación.', 'prestashowoo-migration' ); ?></li>
+							</ul>
+						</div>
+					</div>
+				</div>
+
+				<!-- ============================================== -->
+				<!-- PANEL 2: FACTURAS FISCALES OFICIALES           -->
+				<!-- ============================================== -->
+				<div id="export-panel-invoices" class="export-entity-panel" style="display: none;">
+					<div class="form-group" style="margin-top: 16px;">
+						<div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;">
+							<label><?php esc_html_e( 'Filtro por fecha de emisión de factura (opcional):', 'prestashowoo-migration' ); ?></label>
+							<span id="inv-global-range-badge" style="font-size: 12px; color: #475569; background: #e0f2fe; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 6px; display: none;"></span>
+						</div>
+						<p class="field-desc" style="margin-bottom: 12px;"><?php esc_html_e( 'Deja ambas fechas vacías para exportar todas las facturas de todo el histórico de PrestaShop.', 'prestashowoo-migration' ); ?></p>
+						<div class="form-group-row" style="align-items: flex-end; gap: 12px; flex-wrap: wrap;">
+							<div class="date-filter-box">
+								<span class="field-desc"><?php esc_html_e( 'Fecha desde:', 'prestashowoo-migration' ); ?></span>
+								<input type="date" id="invoice_date_from" class="invoice-date-input" />
+							</div>
+							<div class="date-filter-box">
+								<span class="field-desc"><?php esc_html_e( 'Fecha hasta:', 'prestashowoo-migration' ); ?></span>
+								<input type="date" id="invoice_date_to" class="invoice-date-input" />
+							</div>
+							<div style="margin-bottom: 2px;">
+								<button type="button" id="btn-invoices-all-history" class="button button-secondary" style="height: 36px; display: inline-flex; align-items: center; gap: 4px;">
+									<span class="dashicons dashicons-calendar-alt" style="font-size: 15px; width: 15px; height: 15px;"></span> <?php esc_html_e( 'Todo el Histórico', 'prestashowoo-migration' ); ?>
+								</button>
+							</div>
+						</div>
+					</div>
+
+					<!-- Resumen Previo en Vivo de Facturas -->
+					<div id="invoice-stats-card" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 24px 0;">
+						<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+							<strong style="color: #1e293b; font-size: 14px; display: flex; align-items: center; gap: 6px;">
+								<span class="dashicons dashicons-chart-pie" style="color: #6366f1;"></span> <?php esc_html_e( 'Resumen del período seleccionado:', 'prestashowoo-migration' ); ?>
+							</strong>
+							<button type="button" id="btn-count-invoices" class="button button-secondary" style="font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
+								<span class="dashicons dashicons-update" style="font-size: 14px; width: 14px; height: 14px;"></span> <?php esc_html_e( 'Calcular / Comprobar Facturas', 'prestashowoo-migration' ); ?>
+							</button>
+						</div>
+
+						<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px;">
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Total Facturas', 'prestashowoo-migration' ); ?></span>
+								<strong id="inv-stat-count" style="font-size: 20px; color: #0284c7;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Base Imponible Total', 'prestashowoo-migration' ); ?></span>
+								<strong id="inv-stat-base" style="font-size: 18px; color: #334155;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Total IVA / Impuestos', 'prestashowoo-migration' ); ?></span>
+								<strong id="inv-stat-iva" style="font-size: 18px; color: #334155;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Total Con Impuestos', 'prestashowoo-migration' ); ?></span>
+								<strong id="inv-stat-grand" style="font-size: 20px; color: #10b981;">—</strong>
+							</div>
+						</div>
+					</div>
+
+					<div class="form-buttons" style="margin-top: 24px;">
+						<button type="button" id="btn-download-invoices-csv" data-base-url="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=prestashowoo_export_invoices_csv' ), 'prestashowoo_export_invoices_csv_nonce' ) ); ?>" class="button button-primary action-btn" style="background: #0284c7 !important; border: none !important; box-shadow: 0 4px 12px rgba(2,132,199,0.25) !important; display: inline-flex; align-items: center; gap: 8px; font-size: 15px; padding: 12px 24px !important;">
+							<span class="dashicons dashicons-download" style="font-size: 18px; width: 18px; height: 18px;"></span><?php esc_html_e( 'Descargar CSV de Facturas Oficiales', 'prestashowoo-migration' ); ?>
+						</button>
+					</div>
+
+					<div style="margin-top: 36px; padding-top: 24px; border-top: 1px solid #f1f5f9;">
+						<h3 style="font-size: 14px; color: #334155; margin-bottom: 12px;"><span class="dashicons dashicons-info" style="color: #64748b;"></span> <?php esc_html_e( 'Campos incluidos en el CSV de Facturas:', 'prestashowoo-migration' ); ?></h3>
+						<div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; font-size: 12px; color: #475569; line-height: 1.6;">
+							<ul style="margin: 0; padding-left: 20px; list-style-type: disc;">
+								<li><strong><?php esc_html_e( 'Identificación:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'ID Factura PrestaShop, Número Completo con Prefijo oficial (ej: FA001234), Número Correlativo, Prefijo, Fecha de Emisión, ID Pedido, Referencia Pedido, Estado y Método de Pago.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Datos Fiscales del Cliente:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'CIF/NIF/DNI/NIE, NIF Intracomunitario (VAT), Razón Social / Empresa, Nombre y Apellidos, Dirección de Facturación completa, Código Postal, Ciudad, Provincia, País y Código ISO.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Contacto:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'Email y Teléfonos de contacto.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Desglose Económico:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'Base imponible de productos, Descuentos sin IVA, Gastos de envío sin IVA, Base imponible total, Cuota total de IVA/Impuestos, Desglose por tipos de IVA (ej: 21%, 10%), Total Factura con IVA y Moneda.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Compatibilidad:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'Separador por punto y coma (;) y codificación UTF-8 con BOM para apertura nativa e inmediata en Excel, Numbers y programas contables.', 'prestashowoo-migration' ); ?></li>
+							</ul>
+						</div>
+					</div>
+				</div>
+
+				<!-- ============================================== -->
+				<!-- PANEL 3: HISTÓRICO COMPLETO DE PEDIDOS         -->
+				<!-- ============================================== -->
+				<div id="export-panel-orders" class="export-entity-panel" style="display: none;">
+					<div class="form-group" style="margin-top: 16px;">
+						<div style="display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 8px;">
+							<label><?php esc_html_e( 'Filtro por fecha de realización de pedido (opcional):', 'prestashowoo-migration' ); ?></label>
+							<span id="ord-global-range-badge" style="font-size: 12px; color: #475569; background: #e0f2fe; border: 1px solid #bae6fd; padding: 4px 10px; border-radius: 6px; display: none;"></span>
+						</div>
+						<p class="field-desc" style="margin-bottom: 12px;"><?php esc_html_e( 'Deja ambas fechas vacías para exportar todos los pedidos de todo el histórico de PrestaShop.', 'prestashowoo-migration' ); ?></p>
+						<div class="form-group-row" style="align-items: flex-end; gap: 12px; flex-wrap: wrap;">
+							<div class="date-filter-box">
+								<span class="field-desc"><?php esc_html_e( 'Fecha desde:', 'prestashowoo-migration' ); ?></span>
+								<input type="date" id="order_date_from" class="order-date-input" />
+							</div>
+							<div class="date-filter-box">
+								<span class="field-desc"><?php esc_html_e( 'Fecha hasta:', 'prestashowoo-migration' ); ?></span>
+								<input type="date" id="order_date_to" class="order-date-input" />
+							</div>
+							<div style="margin-bottom: 2px;">
+								<button type="button" id="btn-orders-all-history" class="button button-secondary" style="height: 36px; display: inline-flex; align-items: center; gap: 4px;">
+									<span class="dashicons dashicons-calendar-alt" style="font-size: 15px; width: 15px; height: 15px;"></span> <?php esc_html_e( 'Todo el Histórico', 'prestashowoo-migration' ); ?>
+								</button>
+							</div>
+						</div>
+					</div>
+
+					<!-- Resumen Previo en Vivo de Pedidos -->
+					<div id="order-stats-card" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; margin: 24px 0;">
+						<div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px;">
+							<strong style="color: #1e293b; font-size: 14px; display: flex; align-items: center; gap: 6px;">
+								<span class="dashicons dashicons-cart" style="color: #f59e0b;"></span> <?php esc_html_e( 'Resumen de Pedidos del período:', 'prestashowoo-migration' ); ?>
+							</strong>
+							<button type="button" id="btn-count-orders" class="button button-secondary" style="font-size: 12px; display: inline-flex; align-items: center; gap: 4px;">
+								<span class="dashicons dashicons-update" style="font-size: 14px; width: 14px; height: 14px;"></span> <?php esc_html_e( 'Calcular / Comprobar Pedidos', 'prestashowoo-migration' ); ?>
+							</button>
+						</div>
+
+						<div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 14px;">
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Total Pedidos', 'prestashowoo-migration' ); ?></span>
+								<strong id="ord-stat-count" style="font-size: 20px; color: #0284c7;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Facturación Total', 'prestashowoo-migration' ); ?></span>
+								<strong id="ord-stat-sales" style="font-size: 18px; color: #10b981;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Gastos de Envío', 'prestashowoo-migration' ); ?></span>
+								<strong id="ord-stat-shipping" style="font-size: 18px; color: #334155;">—</strong>
+							</div>
+							<div style="background: #ffffff; padding: 12px 16px; border-radius: 8px; border: 1px solid #e2e8f0;">
+								<span style="font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 600; display: block;"><?php esc_html_e( 'Descuentos Totales', 'prestashowoo-migration' ); ?></span>
+								<strong id="ord-stat-discounts" style="font-size: 18px; color: #ef4444;">—</strong>
+							</div>
+						</div>
+					</div>
+
+					<div class="form-buttons" style="margin-top: 24px;">
+						<button type="button" id="btn-download-orders-csv" data-base-url="<?php echo esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=prestashowoo_export_orders_csv' ), 'prestashowoo_export_orders_csv_nonce' ) ); ?>" class="button button-primary action-btn" style="background: #f59e0b !important; border: none !important; box-shadow: 0 4px 12px rgba(245,158,11,0.25) !important; display: inline-flex; align-items: center; gap: 8px; font-size: 15px; padding: 12px 24px !important;">
+							<span class="dashicons dashicons-download" style="font-size: 18px; width: 18px; height: 18px;"></span><?php esc_html_e( 'Descargar CSV de Pedidos Completos', 'prestashowoo-migration' ); ?>
+						</button>
+					</div>
+
+					<div style="margin-top: 36px; padding-top: 24px; border-top: 1px solid #f1f5f9;">
+						<h3 style="font-size: 14px; color: #334155; margin-bottom: 12px;"><span class="dashicons dashicons-info" style="color: #64748b;"></span> <?php esc_html_e( 'Campos incluidos en el CSV de Pedidos:', 'prestashowoo-migration' ); ?></h3>
+						<div style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 14px 18px; font-size: 12px; color: #475569; line-height: 1.6;">
+							<ul style="margin: 0; padding-left: 20px; list-style-type: disc;">
+								<li><strong><?php esc_html_e( 'Datos del Pedido:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'ID Pedido, Referencia, Fecha, Estado, Método de Pago, Moneda, Número y Fecha de Factura asociada.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Datos del Cliente y Logística:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'ID Cliente, Nombre, Apellidos, Email, Empresa, CIF/NIF, Teléfono, Dirección de Envío completa y Dirección de Facturación completa.', 'prestashowoo-migration' ); ?></li>
+								<li><strong><?php esc_html_e( 'Totales Económicos:', 'prestashowoo-migration' ); ?></strong> <?php esc_html_e( 'Total productos sin y con IVA, Total descuentos con IVA, Gastos de envío sin y con IVA, Base imponible total, Impuestos totales y Total final del pedido.', 'prestashowoo-migration' ); ?></li>
+							</ul>
+						</div>
+					</div>
+				</div>
+
+			</div>
+		</div>
+
+		<!-- TAB 6: REDIRECTS -->
 		<div id="tab-redirects" class="tab-content">
 			<div class="prestashowoo-card" style="max-width: 650px;">
 				<h2><span class="dashicons dashicons-admin-links"></span> <?php esc_html_e( 'Redirecciones 301 (SEO Redirection Bridge)', 'prestashowoo-migration' ); ?></h2>

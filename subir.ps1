@@ -27,8 +27,9 @@ $plugins = @{
         PhpFile   = "prestashowoo-migration.php"
         ZipName   = "prestawoo.zip"
         PublicId  = "prestawoo"
-        ConstName = "PRESTAWOO_VERSION"
+        ConstName = "PRESTAWOO_MIGRATION_VERSION"
         Slug      = "prestawoo"
+        RepoUrl   = "https://github.com/19webs/prestawoo.git"
     }
     "3" = @{
         Name      = "WP Docu Signer Pro"
@@ -252,21 +253,35 @@ function Publish-SinglePlugin {
     New-PluginZipPackage -folderPath $folder -zipPath $zipPath -slug $slug
     Write-Host "[OK] Paquete $zipName generado correctamente." -ForegroundColor Green
 
-    # 4. Actualizar GitHub (Push silencioso y limpio)
+    # 4. Actualizar GitHub (Push limpio con verificación de remoto y errores)
     Write-Host "[INFO] Sincronizando repositorio en GitHub..." -ForegroundColor Yellow
     if (-not (Test-Path ".git")) {
-        git init
-        git branch -M main
+        git init | Out-Null
+        git branch -M main | Out-Null
     }
+    $originUrl = git remote get-url origin 2>$null
+    if ([string]::IsNullOrWhiteSpace($originUrl) -and $pConfig.RepoUrl) {
+        git remote add origin $pConfig.RepoUrl | Out-Null
+        $originUrl = $pConfig.RepoUrl
+        Write-Host "[INFO] Remoto origin configurado automáticamente: $originUrl" -ForegroundColor Yellow
+    }
+
     git add .
     git commit -m "Publicación versión v$version" 2>$null | Out-Null
-    git push -f origin main 2>$null | Out-Null
+    git push -f origin main 2>&1 | Out-Null
+    $pushMainOk = ($LASTEXITCODE -eq 0)
 
     git tag -d "v$version" 2>$null | Out-Null
     git push origin ":refs/tags/v$version" 2>$null | Out-Null
-    git tag "v$version" | Out-Null
-    git push origin "v$version" 2>$null | Out-Null
-    Write-Host "[OK] Código fuente y etiqueta v$version subidos a GitHub." -ForegroundColor Green
+    git tag "v$version" 2>$null | Out-Null
+    git push origin "v$version" 2>&1 | Out-Null
+    $pushTagOk = ($LASTEXITCODE -eq 0)
+
+    if ($pushMainOk -and $pushTagOk) {
+        Write-Host "[OK] Código fuente y etiqueta v$version subidos a GitHub ($originUrl)." -ForegroundColor Green
+    } else {
+        Write-Host "[ERROR] Falló la subida a GitHub (origin='$originUrl'). Verifica la conexión o las credenciales Git." -ForegroundColor Red
+    }
 
     # 5. Subida a Publit.io API
     Upload-ToPublitio -zipPath $zipPath -zipName $zipName -publicId $publicId

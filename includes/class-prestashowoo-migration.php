@@ -42,6 +42,10 @@ class PrestaWoo_Migration {
 		$this->define_admin_hooks();
 		$this->define_public_hooks();
 		$this->define_taxonomy_hooks();
+
+		if ( class_exists( 'PrestaWoo_Updater' ) ) {
+			PrestaWoo_Updater::get_instance();
+		}
 	}
 
 	/**
@@ -51,6 +55,7 @@ class PrestaWoo_Migration {
 		require_once PRESTAWOO_MIGRATION_PATH . 'includes/class-prestashowoo-db.php';
 		require_once PRESTAWOO_MIGRATION_PATH . 'includes/class-prestashowoo-migrator.php';
 		require_once PRESTAWOO_MIGRATION_PATH . 'includes/class-prestashowoo-admin.php';
+		require_once PRESTAWOO_MIGRATION_PATH . 'includes/class-prestashowoo-updater.php';
 	}
 
 	/**
@@ -87,8 +92,10 @@ class PrestaWoo_Migration {
 
 		// Register Options settings field definitions.
 		add_action( 'admin_init', array( $plugin_admin, 'register_settings' ) );
+		add_action( 'admin_init', array( $plugin_admin, 'handle_force_update_check' ) );
 
 		// AJAX Endpoints for UI flow.
+		add_action( 'wp_ajax_prestashowoo_force_update_check', array( $plugin_admin, 'ajax_force_update_check' ) );
 		add_action( 'wp_ajax_prestashowoo_test_connection', array( $plugin_admin, 'ajax_test_connection' ) );
 		add_action( 'wp_ajax_prestashowoo_get_stats', array( $plugin_admin, 'ajax_get_stats' ) );
 		add_action( 'wp_ajax_prestashowoo_import_batch', array( $plugin_admin, 'ajax_import_batch' ) );
@@ -97,6 +104,11 @@ class PrestaWoo_Migration {
 		add_action( 'wp_ajax_prestashowoo_reset_store_data', array( $plugin_admin, 'ajax_reset_store_data' ) );
 		add_action( 'wp_ajax_prestashowoo_diagnostic_brands', array( $plugin_admin, 'ajax_diagnostic_brands' ) );
 		add_action( 'wp_ajax_prestashowoo_import_global_config', array( $plugin_admin, 'ajax_import_global_config' ) );
+		add_action( 'wp_ajax_prestashowoo_save_checkpoint', array( $plugin_admin, 'ajax_save_checkpoint' ) );
+		add_action( 'wp_ajax_prestashowoo_clear_checkpoint', array( $plugin_admin, 'ajax_clear_checkpoint' ) );
+		add_action( 'wp_ajax_prestashowoo_count_invoices', array( $plugin_admin, 'ajax_count_invoices' ) );
+		add_action( 'wp_ajax_prestashowoo_count_products_export', array( $plugin_admin, 'ajax_count_products_export' ) );
+		add_action( 'wp_ajax_prestashowoo_count_orders_export', array( $plugin_admin, 'ajax_count_orders_export' ) );
 
 		// Admin brand list taxonomy column filters.
 		add_filter( 'manage_edit-product_brand_columns', array( $plugin_admin, 'add_brand_columns' ) );
@@ -104,6 +116,15 @@ class PrestaWoo_Migration {
 
 		// Direct CSV export endpoint for Loyalty Points (CRM Migration).
 		add_action( 'admin_post_prestashowoo_export_loyalty_csv', array( $plugin_admin, 'handle_export_loyalty_csv' ) );
+
+		// Direct CSV export endpoint for PrestaShop Invoices (Contabilidad y Fiscalidad).
+		add_action( 'admin_post_prestashowoo_export_invoices_csv', array( $plugin_admin, 'handle_export_invoices_csv' ) );
+
+		// Direct CSV export endpoint for Products (Precios Coste, PVP, Stock, Márgenes).
+		add_action( 'admin_post_prestashowoo_export_products_csv', array( $plugin_admin, 'handle_export_products_csv' ) );
+
+		// Direct CSV export endpoint for Orders (Histórico de Pedidos).
+		add_action( 'admin_post_prestashowoo_export_orders_csv', array( $plugin_admin, 'handle_export_orders_csv' ) );
 
 		// User profile & list table columns for Loyalty Points.
 		add_filter( 'manage_users_columns', array( $plugin_admin, 'add_loyalty_points_user_column' ) );

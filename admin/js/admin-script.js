@@ -66,6 +66,8 @@ jQuery(document).ready(function($) {
 		const name = $('#prestashowoo-settings-form #db_name').val();
 		const user = $('#prestashowoo-settings-form #db_user').val();
 
+		checkForCheckpoint();
+
 		if (host && name && user) {
 			retrieveCatalogStats();
 			retrieveLanguageList(true); // Pull languages silently.
@@ -104,6 +106,106 @@ jQuery(document).ready(function($) {
 	function updateProgressBar(percentage) {
 		$('#progress-percentage').text(percentage + '%');
 		$('#progress-bar-fill').css('width', percentage + '%');
+	}
+
+	/**
+	 * RESILIENCE & CHECKPOINT ENGINE
+	 */
+	const CHECKPOINT_STORAGE_KEY = 'prestashowoo_sync_checkpoint';
+	let retryCount = 0;
+	const MAX_RETRIES = 5;
+	const RETRY_DELAY_SECS = 5;
+	let retryCountdownTimer = null;
+
+	function getStoredCheckpoint() {
+		try {
+			const local = localStorage.getItem(CHECKPOINT_STORAGE_KEY);
+			if (local) {
+				const parsed = JSON.parse(local);
+				if (parsed && parsed.status === 'in_progress') {
+					return parsed;
+				}
+			}
+		} catch (e) {}
+
+		if (window.prestashowoo_ajax && prestashowoo_ajax.checkpoint) {
+			if (prestashowoo_ajax.checkpoint.status === 'in_progress') {
+				return prestashowoo_ajax.checkpoint;
+			}
+		}
+		return null;
+	}
+
+	function saveCheckpoint(data) {
+		data.status = 'in_progress';
+		data.timestamp = Date.now();
+		try {
+			localStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(data));
+		} catch (e) {}
+
+		$.ajax({
+			url: prestashowoo_ajax.ajax_url,
+			type: 'POST',
+			data: {
+				action: 'prestashowoo_save_checkpoint',
+				security: prestashowoo_ajax.nonce,
+				checkpoint_json: JSON.stringify(data)
+			},
+			dataType: 'json'
+		});
+	}
+
+	function clearCheckpoint() {
+		try {
+			localStorage.removeItem(CHECKPOINT_STORAGE_KEY);
+		} catch (e) {}
+		if (window.prestashowoo_ajax) {
+			prestashowoo_ajax.checkpoint = null;
+		}
+		$('#sync-resume-banner').slideUp(200);
+
+		$.ajax({
+			url: prestashowoo_ajax.ajax_url,
+			type: 'POST',
+			data: {
+				action: 'prestashowoo_clear_checkpoint',
+				security: prestashowoo_ajax.nonce
+			},
+			dataType: 'json'
+		});
+	}
+
+	function checkForCheckpoint() {
+		const cp = getStoredCheckpoint();
+		if (!cp || cp.status !== 'in_progress' || !cp.queue || cp.queue.length === 0) {
+			$('#sync-resume-banner').hide();
+			return;
+		}
+
+		const entityLabels = {
+			brands: 'Marcas',
+			categories: 'Categorías',
+			products: 'Productos',
+			customers: 'Clientes',
+			orders: 'Pedidos'
+		};
+
+		const currentEnt = cp.entity || cp.queue[cp.currentQueueIndex] || 'registros';
+		const entLabel = entityLabels[currentEnt] || currentEnt;
+		const entTotal = (cp.stats && cp.stats[currentEnt]) ? cp.stats[currentEnt] : '?';
+		const percent = cp.targetTotalCount > 0 ? Math.round((cp.processedCount / cp.targetTotalCount) * 100) : 0;
+
+		$('#sync-resume-details').html(
+			`Se interrumpió en <strong>${entLabel}</strong> (lote en elemento <strong>${cp.currentOffset}</strong> de ${entTotal}). ` +
+			`Progreso acumulado: <strong>${cp.processedCount}</strong> de <strong>${cp.targetTotalCount}</strong> (${percent}%).`
+		);
+
+		updateProgressBar(percent);
+		$('#stat-processed').text(cp.processedCount);
+		$('#stat-target-total').text(cp.targetTotalCount);
+		$('#stat-status-text').removeClass('status-running status-done').addClass('status-idle').text('INTERRUPTED');
+
+		$('#sync-resume-banner').slideDown(250);
 	}
 
 	/**
@@ -233,6 +335,9 @@ jQuery(document).ready(function($) {
 					
 					$startBtn.prop('disabled', false);
 					setConnectionStatus('online', 'PrestaShop Connection: Connected');
+
+					// Check if a sync checkpoint was waiting to be resumed
+					checkForCheckpoint();
 				} else {
 					$startBtn.prop('disabled', true);
 					setConnectionStatus('offline', 'PrestaShop Connection: Disconnected');
@@ -246,10 +351,88 @@ jQuery(document).ready(function($) {
 	}
 
 	/**
+	 * RESUME Button Click Handler.
+	 */
+	$('#prestashowoo-resume-btn').on('click', function() {
+		const cp = getStoredCheckpoint();
+		if (!cp) return;
+
+		queue = cp.queue || [];
+		currentQueueIndex = cp.currentQueueIndex || 0;
+		currentOffset = cp.currentOffset || 0;
+		processedCount = cp.processedCount || 0;
+		targetTotalCount = cp.targetTotalCount || 0;
+		importImagesActive = cp.importImages !== undefined ? cp.importImages : true;
+		syncActiveOnly = cp.syncActiveOnly !== undefined ? cp.syncActiveOnly : false;
+		
+		// Batch size can be re-read from input to allow lowering it if the server was timing out
+		batchSize = parseInt($('#prestashowoo-settings-form #batch_size').val()) || cp.batchSize || 10;
+		if (cp.stats) {
+			stats = $.extend(stats, cp.stats);
+		}
+
+		isRunning = true;
+		retryCount = 0;
+
+		$('#sync-resume-banner').slideUp(200);
+
+		// UI transitions.
+		$startBtn.prop('disabled', true);
+		$pauseBtn.prop('disabled', false);
+		$testConnBtn.prop('disabled', true);
+		$form.find('input, select, button').prop('disabled', true);
+		$('.checkbox-group-panel input').prop('disabled', true);
+		$('#prestashowoo-settings-form #import_images, #prestashowoo-settings-form #sync_active_only').prop('disabled', true);
+
+		$('#stat-target-total').text(targetTotalCount);
+		$('#stat-processed').text(processedCount);
+		$('#stat-status-text').removeClass('status-idle status-done status-retry').addClass('status-running').text('RESUMING');
+		setConnectionStatus('syncing', 'Reanudando sincronización...');
+
+		const entityLabels = {
+			brands: 'Marcas',
+			categories: 'Categorías',
+			products: 'Productos',
+			customers: 'Clientes',
+			orders: 'Pedidos'
+		};
+		const currentEnt = queue[currentQueueIndex] || 'datos';
+		const currentLabel = entityLabels[currentEnt] || currentEnt;
+
+		appendTerminal(`[Resume Bridge] Reanudando sincronización desde punto de control: "${currentLabel}" (offset ${currentOffset})...`, 'system-line');
+		appendTerminal(`[Resume Bridge] Progreso previo restaurado: ${processedCount} / ${targetTotalCount} registros.`, 'system-line');
+
+		runBatchMigration();
+	});
+
+	/**
+	 * DISCARD Checkpoint Button Click Handler.
+	 */
+	$('#prestashowoo-discard-checkpoint-btn').on('click', function() {
+		if (!confirm('¿Estás seguro de descartar el punto de restauración? La próxima sincronización comenzará desde cero.')) {
+			return;
+		}
+		clearCheckpoint();
+		updateProgressBar(0);
+		$('#stat-processed').text(0);
+		$('#stat-status-text').removeClass('status-running status-retry').addClass('status-idle').text('IDLE');
+		appendTerminal('[System] Punto de restauración descartado. Listo para iniciar nueva sincronización.', 'system-line');
+	});
+
+	/**
 	 * START Sincronización button.
 	 */
 	$startBtn.on('click', function() {
 		if (isRunning) return;
+
+		// If a previous checkpoint exists, confirm overwrite
+		const existingCp = getStoredCheckpoint();
+		if (existingCp) {
+			if (!confirm('Se ha detectado un punto de restauración previo. Si inicias una nueva sincronización se descartará el punto anterior y comenzará desde cero.\n\n¿Deseas descartar y empezar desde cero?')) {
+				return;
+			}
+			clearCheckpoint();
+		}
 
 		// Read checkbox values before disabling inputs using scoped selectors and prop()
 		const $importImagesCheckbox = $('#prestashowoo-settings-form #import_images');
@@ -258,7 +441,7 @@ jQuery(document).ready(function($) {
 		importImagesActive = $importImagesCheckbox.length ? $importImagesCheckbox.prop('checked') : true;
 		syncActiveOnly = $syncActiveCheckbox.length ? $syncActiveCheckbox.prop('checked') : false;
 
-		// Build selective execution queue pipeline (order: brands first, then categories, then products).
+		// Build selective execution queue pipeline (order: brands first, then categories, then products, then customers, then orders).
 		queue = [];
 		if ($('#prestashowoo-settings-form #sync_brands').prop('checked'))     queue.push('brands');
 		if ($('#prestashowoo-settings-form #sync_categories').prop('checked')) queue.push('categories');
@@ -283,6 +466,7 @@ jQuery(document).ready(function($) {
 		}
 
 		isRunning = true;
+		retryCount = 0;
 		batchSize = parseInt($('#prestashowoo-settings-form #batch_size').val()) || 10;
 		processedCount = 0;
 		currentOffset = 0;
@@ -297,16 +481,27 @@ jQuery(document).ready(function($) {
 		$('#prestashowoo-settings-form #import_images, #prestashowoo-settings-form #sync_active_only').prop('disabled', true);
 
 		$('#stat-target-total').text(targetTotalCount);
-		$('#stat-status-text').removeClass('status-idle status-done').addClass('status-running').text('RUNNING');
+		$('#stat-status-text').removeClass('status-idle status-done status-retry').addClass('status-running').text('RUNNING');
 		setConnectionStatus('syncing', 'Syncing catalog...');
 		
 		updateProgressBar(0);
 		appendTerminal('[System] Starting queue sync bridge...', 'system-line');
-		appendTerminal('[Debug] JS read parameters:', 'system-line');
-		appendTerminal(' - #import_images elements found: ' + $importImagesCheckbox.length, 'system-line');
-		appendTerminal(' - #import_images checked property: ' + $importImagesCheckbox.prop('checked'), 'system-line');
-		appendTerminal(' - importImagesActive: ' + (importImagesActive ? 'true' : 'false'), 'system-line');
-		appendTerminal(' - syncActiveOnly: ' + (syncActiveOnly ? 'true' : 'false'), 'system-line');
+
+		// Save initial checkpoint
+		saveCheckpoint({
+			queue: queue,
+			currentQueueIndex: currentQueueIndex,
+			entity: queue[0],
+			currentOffset: 0,
+			processedCount: 0,
+			targetTotalCount: targetTotalCount,
+			stats: stats,
+			batchSize: batchSize,
+			importImages: importImagesActive,
+			syncActiveOnly: syncActiveOnly,
+			dateFrom: $('#prestashowoo-settings-form #date_from_filter').val(),
+			dateTo: $('#prestashowoo-settings-form #date_to_filter').val()
+		});
 
 		// Execute queue pipeline.
 		runBatchMigration();
@@ -319,24 +514,47 @@ jQuery(document).ready(function($) {
 		if (!isRunning) return;
 		
 		isRunning = false;
+		if (retryCountdownTimer) {
+			clearInterval(retryCountdownTimer);
+			retryCountdownTimer = null;
+		}
 		$pauseBtn.prop('disabled', true);
-		$('#stat-status-text').removeClass('status-running').addClass('status-idle').text('PAUSING');
-		appendTerminal('[System] Suspending processing after current batch finishes...', 'warning-line');
+		$('#stat-status-text').removeClass('status-running status-retry').addClass('status-idle').text('PAUSING');
+		appendTerminal('[System] Suspendiendo procesamiento tras el lote actual...', 'warning-line');
+
+		// Persist checkpoint on pause so the user can close the browser safely
+		if (queue.length > 0 && currentQueueIndex < queue.length) {
+			saveCheckpoint({
+				queue: queue,
+				currentQueueIndex: currentQueueIndex,
+				entity: queue[currentQueueIndex],
+				currentOffset: currentOffset,
+				processedCount: processedCount,
+				targetTotalCount: targetTotalCount,
+				stats: stats,
+				batchSize: batchSize,
+				importImages: importImagesActive,
+				syncActiveOnly: syncActiveOnly,
+				dateFrom: $('#prestashowoo-settings-form #date_from_filter').val(),
+				dateTo: $('#prestashowoo-settings-form #date_to_filter').val()
+			});
+		}
 	});
 
 	/**
-	 * Execution engine: Sequential Batch importer.
+	 * Execution engine: Sequential Batch importer with Auto-Retry & Checkpointing.
 	 */
 	function runBatchMigration() {
 		if (!isRunning) {
-			$('#stat-status-text').removeClass('status-running').addClass('status-idle').text('PAUSED');
+			$('#stat-status-text').removeClass('status-running status-retry').addClass('status-idle').text('PAUSED');
 			setConnectionStatus('online', 'PrestaShop Connection: Connected');
 			$startBtn.prop('disabled', false);
 			$testConnBtn.prop('disabled', false);
 			$form.find('input, select, button').prop('disabled', false);
 			$('.checkbox-group-panel input').prop('disabled', false);
 			$('#import_images, #sync_active_only').prop('disabled', false);
-			appendTerminal('[System] Migration paused. You can resume by clicking Start.', 'warning-line');
+			appendTerminal('[System] Sincronización pausada. Puedes reanudar en cualquier momento.', 'warning-line');
+			checkForCheckpoint();
 			return;
 		}
 
@@ -363,6 +581,53 @@ jQuery(document).ready(function($) {
 		const loadImages  = importImagesActive ? 1 : 0;
 		const activeOnly  = syncActiveOnly ? 1 : 0;
 
+		function handleBatchFailure(errorMessage) {
+			if (!isRunning) return;
+
+			if (retryCount < MAX_RETRIES) {
+				retryCount++;
+				const remainingSecs = RETRY_DELAY_SECS;
+				appendTerminal(`[Alerta Red/Timeout] Conexión interrumpida (${errorMessage}). Reintentando lote de "${entity}" (offset ${currentOffset}) en ${remainingSecs}s... [Intento ${retryCount} de ${MAX_RETRIES}]`, 'warning-line');
+				$('#stat-status-text').removeClass('status-running status-idle').addClass('status-retry').text(`RETRYING (${retryCount}/${MAX_RETRIES})`);
+				setConnectionStatus('syncing', `Reintentando en ${remainingSecs}s (${retryCount}/${MAX_RETRIES})...`);
+
+				let countdown = remainingSecs;
+				if (retryCountdownTimer) clearInterval(retryCountdownTimer);
+				retryCountdownTimer = setInterval(function() {
+					countdown--;
+					if (countdown > 0) {
+						setConnectionStatus('syncing', `Reintentando en ${countdown}s (${retryCount}/${MAX_RETRIES})...`);
+					} else {
+						clearInterval(retryCountdownTimer);
+						retryCountdownTimer = null;
+						if (isRunning) {
+							runBatchMigration();
+						}
+					}
+				}, 1000);
+				return;
+			}
+
+			// Max retries exceeded
+			appendTerminal(`[Error Crítico] Conexión perdida tras ${MAX_RETRIES} intentos consecutivos. Guardando punto de control seguro en "${entity}" (offset ${currentOffset}).`, 'error-line');
+			saveCheckpoint({
+				queue: queue,
+				currentQueueIndex: currentQueueIndex,
+				entity: entity,
+				currentOffset: currentOffset,
+				processedCount: processedCount,
+				targetTotalCount: targetTotalCount,
+				stats: stats,
+				batchSize: batchSize,
+				importImages: importImagesActive,
+				syncActiveOnly: syncActiveOnly,
+				dateFrom: dateFromVal,
+				dateTo: dateToVal
+			});
+			resetControlUI();
+			checkForCheckpoint();
+		}
+
 		$.ajax({
 			url: prestashowoo_ajax.ajax_url,
 			type: 'POST',
@@ -380,6 +645,7 @@ jQuery(document).ready(function($) {
 			dataType: 'json',
 			success: function(response) {
 				if (response.success) {
+					retryCount = 0; // Reset retry counter on successful batch!
 					const data = response.data;
 					
 					if (data.logs && data.logs.length > 0) {
@@ -404,23 +670,44 @@ jQuery(document).ready(function($) {
 					}
 					updateProgressBar(percentage);
 
+					let nextQueueIndex = currentQueueIndex;
+					let nextOffset = currentOffset;
+
 					if (data.done || data.processed_count === 0) {
-						appendTerminal(`[System] Completed entity stage: ${entity}`, 'system-line');
-						currentQueueIndex++;
-						currentOffset = 0;
-						setTimeout(runBatchMigration, 500);
+						appendTerminal(`[System] Finalizada la fase de entidad: ${entity}`, 'system-line');
+						nextQueueIndex++;
+						nextOffset = 0;
 					} else {
-						currentOffset += batchSize;
-						setTimeout(runBatchMigration, 500);
+						nextOffset += batchSize;
 					}
+
+					currentQueueIndex = nextQueueIndex;
+					currentOffset = nextOffset;
+
+					// Checkpoint persistence after every single batch
+					saveCheckpoint({
+						queue: queue,
+						currentQueueIndex: currentQueueIndex,
+						entity: queue[currentQueueIndex] || entity,
+						currentOffset: currentOffset,
+						processedCount: processedCount,
+						targetTotalCount: targetTotalCount,
+						stats: stats,
+						batchSize: batchSize,
+						importImages: importImagesActive,
+						syncActiveOnly: syncActiveOnly,
+						dateFrom: dateFromVal,
+						dateTo: dateToVal
+					});
+
+					setTimeout(runBatchMigration, 500);
 				} else {
-					appendTerminal('[Error] Batch crashed: ' + response.data.message, 'error-line');
-					resetControlUI();
+					appendTerminal('[Error] El lote reportó fallo: ' + response.data.message, 'error-line');
+					handleBatchFailure(response.data.message || 'Error en ejecución de lote');
 				}
 			},
 			error: function(xhr, status, error) {
-				appendTerminal('[Error] Ajax Connection lost: ' + error, 'error-line');
-				resetControlUI();
+				handleBatchFailure(error || status || 'Corte de conexión AJAX');
 			}
 		});
 	}
@@ -430,6 +717,13 @@ jQuery(document).ready(function($) {
 	 */
 	function finishMigration() {
 		isRunning = false;
+		if (retryCountdownTimer) {
+			clearInterval(retryCountdownTimer);
+			retryCountdownTimer = null;
+		}
+
+		clearCheckpoint(); // Fully completed, clear any active checkpoint!
+
 		$startBtn.prop('disabled', true);
 		$pauseBtn.prop('disabled', true);
 		$testConnBtn.prop('disabled', false);
@@ -437,7 +731,7 @@ jQuery(document).ready(function($) {
 		$('.checkbox-group-panel input').prop('disabled', false);
 		$('#import_images, #sync_active_only').prop('disabled', false);
 
-		$('#stat-status-text').removeClass('status-running status-idle').addClass('status-done').text('COMPLETED');
+		$('#stat-status-text').removeClass('status-running status-idle status-retry').addClass('status-done').text('COMPLETED');
 		setConnectionStatus('online', 'PrestaShop Connection: Fully Synced');
 		updateProgressBar(100);
 		
@@ -449,14 +743,18 @@ jQuery(document).ready(function($) {
 	 */
 	function resetControlUI() {
 		isRunning = false;
+		if (retryCountdownTimer) {
+			clearInterval(retryCountdownTimer);
+			retryCountdownTimer = null;
+		}
 		$startBtn.prop('disabled', false);
 		$pauseBtn.prop('disabled', true);
 		$testConnBtn.prop('disabled', false);
 		$form.find('input, select, button').prop('disabled', false);
 		$('.checkbox-group-panel input').prop('disabled', false);
 		$('#import_images, #sync_active_only').prop('disabled', false);
-		$('#stat-status-text').removeClass('status-running').addClass('status-idle').text('ERROR');
-		setConnectionStatus('offline', 'Sync failed');
+		$('#stat-status-text').removeClass('status-running status-done').addClass('status-idle').text('INTERRUPTED');
+		setConnectionStatus('offline', 'Sync interrupted');
 	}
 
 	/**
@@ -1031,4 +1329,324 @@ jQuery(document).ready(function($) {
 		$('#prestashowoo-settings-form #import_images, #prestashowoo-settings-form #sync_active_only').prop('disabled', false);
 		$('#stat-status-text').removeClass('status-running').addClass('status-done').text('COMPLETED');
 	}
+
+	// ==========================================
+	// UNIFIED CSV EXPORT HANDLERS
+	// ==========================================
+
+	// Selector to switch between panels
+	$('#export_entity_selector').on('change', function() {
+		const val = $(this).val();
+		$('.export-entity-panel').hide();
+		if (val === 'products') {
+			$('#export-panel-products').show();
+			if ($('#prod-stat-total').text() === '—') {
+				countProducts();
+			}
+		} else if (val === 'invoices') {
+			$('#export-panel-invoices').show();
+			if ($('#inv-stat-count').text() === '—') {
+				countInvoices();
+			}
+		} else if (val === 'orders') {
+			$('#export-panel-orders').show();
+			if ($('#ord-stat-count').text() === '—') {
+				countOrders();
+			}
+		}
+	});
+
+	// --- 1. PRODUCTS EXPORT ---
+	function countProducts() {
+		const $btn = $('#btn-count-products');
+		$btn.prop('disabled', true).css('opacity', '0.7');
+		$('#prod-stat-total').text('...');
+		$('#prod-stat-active').text('...');
+		$('#prod-stat-combs').text('...');
+		$('#prod-stat-stock').text('...');
+
+		$.ajax({
+			url: prestashowoo_ajax.ajax_url,
+			type: 'POST',
+			data: {
+				action: 'prestashowoo_count_products_export',
+				security: prestashowoo_ajax.nonce
+			},
+			success: function(response) {
+				$btn.prop('disabled', false).css('opacity', '1');
+				if (response.success && response.data) {
+					$('#prod-stat-total').text(response.data.total_products);
+					$('#prod-stat-active').text(response.data.active_products);
+					$('#prod-stat-combs').text(response.data.total_combinations);
+					$('#prod-stat-stock').text(response.data.total_stock);
+				} else {
+					$('#prod-stat-total').text('0');
+					$('#prod-stat-active').text('0');
+					$('#prod-stat-combs').text('0');
+					$('#prod-stat-stock').text('0');
+				}
+			},
+			error: function() {
+				$btn.prop('disabled', false).css('opacity', '1');
+				$('#prod-stat-total').text('Error');
+				$('#prod-stat-active').text('—');
+				$('#prod-stat-combs').text('—');
+				$('#prod-stat-stock').text('—');
+			}
+		});
+	}
+
+	$('#btn-count-products').on('click', function(e) {
+		e.preventDefault();
+		countProducts();
+	});
+
+	$('#btn-download-products-csv').on('click', function(e) {
+		e.preventDefault();
+		const baseUrl = $(this).data('base-url');
+		const activeOnly = $('#product_export_active_only').is(':checked') ? 1 : 0;
+		const includeCombs = $('#product_export_include_combinations').is(':checked') ? 1 : 0;
+
+		let url = baseUrl;
+		url += '&active_only=' + activeOnly;
+		url += '&include_combinations=' + includeCombs;
+
+		window.location.href = url;
+	});
+
+	// --- 2. INVOICES EXPORT ---
+	function countInvoices() {
+		const $btn = $('#btn-count-invoices');
+		const from = $('#invoice_date_from').val();
+		const to = $('#invoice_date_to').val();
+
+		$btn.prop('disabled', true).css('opacity', '0.7');
+		$('#inv-stat-count').text('...');
+		$('#inv-stat-base').text('...');
+		$('#inv-stat-iva').text('...');
+		$('#inv-stat-grand').text('...');
+
+		$.ajax({
+			url: prestashowoo_ajax.ajax_url,
+			type: 'POST',
+			data: {
+				action: 'prestashowoo_count_invoices',
+				security: prestashowoo_ajax.nonce,
+				date_from: from,
+				date_to: to
+			},
+			success: function(response) {
+				$btn.prop('disabled', false).css('opacity', '1');
+				if (response.success && response.data) {
+					$('#inv-stat-count').text(response.data.total);
+					$('#inv-stat-base').text(response.data.base_total_formatted);
+					$('#inv-stat-iva').text(response.data.iva_total_formatted);
+					$('#inv-stat-grand').text(response.data.grand_total_formatted);
+
+					if (response.data.global_total > 0 && response.data.global_min_date && response.data.global_max_date) {
+						$('#inv-global-range-badge')
+							.html('<strong>Histórico en PrestaShop:</strong> ' + response.data.global_total + ' facturas (' + response.data.global_min_date + ' al ' + response.data.global_max_date + ')')
+							.show();
+					}
+				} else {
+					$('#inv-stat-count').text('0');
+					$('#inv-stat-base').text('0,00 €');
+					$('#inv-stat-iva').text('0,00 €');
+					$('#inv-stat-grand').text('0,00 €');
+				}
+			},
+			error: function() {
+				$btn.prop('disabled', false).css('opacity', '1');
+				$('#inv-stat-count').text('Error');
+				$('#inv-stat-base').text('—');
+				$('#inv-stat-iva').text('—');
+				$('#inv-stat-grand').text('—');
+			}
+		});
+	}
+
+	$('#btn-count-invoices').on('click', function(e) {
+		e.preventDefault();
+		countInvoices();
+	});
+
+	$('#btn-invoices-all-history').on('click', function(e) {
+		e.preventDefault();
+		$('#invoice_date_from').val('');
+		$('#invoice_date_to').val('');
+		countInvoices();
+	});
+
+	$('.invoice-date-input').on('change', function() {
+		countInvoices();
+	});
+
+	$('#btn-download-invoices-csv').on('click', function(e) {
+		e.preventDefault();
+		const baseUrl = $(this).data('base-url');
+		const from = $('#invoice_date_from').val();
+		const to = $('#invoice_date_to').val();
+
+		let url = baseUrl;
+		if (from) {
+			url += '&date_from=' + encodeURIComponent(from);
+		}
+		if (to) {
+			url += '&date_to=' + encodeURIComponent(to);
+		}
+
+		window.location.href = url;
+	});
+
+	// --- 3. ORDERS EXPORT ---
+	function countOrders() {
+		const $btn = $('#btn-count-orders');
+		const from = $('#order_date_from').val();
+		const to = $('#order_date_to').val();
+
+		$btn.prop('disabled', true).css('opacity', '0.7');
+		$('#ord-stat-count').text('...');
+		$('#ord-stat-sales').text('...');
+		$('#ord-stat-shipping').text('...');
+		$('#ord-stat-discounts').text('...');
+
+		$.ajax({
+			url: prestashowoo_ajax.ajax_url,
+			type: 'POST',
+			data: {
+				action: 'prestashowoo_count_orders_export',
+				security: prestashowoo_ajax.nonce,
+				date_from: from,
+				date_to: to
+			},
+			success: function(response) {
+				$btn.prop('disabled', false).css('opacity', '1');
+				if (response.success && response.data) {
+					$('#ord-stat-count').text(response.data.total);
+					$('#ord-stat-sales').text(response.data.total_sales_formatted);
+					$('#ord-stat-shipping').text(response.data.total_shipping_formatted);
+					$('#ord-stat-discounts').text(response.data.total_discounts_formatted);
+
+					if (response.data.global_total > 0 && response.data.global_min_date && response.data.global_max_date) {
+						$('#ord-global-range-badge')
+							.html('<strong>Histórico en PrestaShop:</strong> ' + response.data.global_total + ' pedidos (' + response.data.global_min_date + ' al ' + response.data.global_max_date + ')')
+							.show();
+					}
+				} else {
+					$('#ord-stat-count').text('0');
+					$('#ord-stat-sales').text('0,00 €');
+					$('#ord-stat-shipping').text('0,00 €');
+					$('#ord-stat-discounts').text('0,00 €');
+				}
+			},
+			error: function() {
+				$btn.prop('disabled', false).css('opacity', '1');
+				$('#ord-stat-count').text('Error');
+				$('#ord-stat-sales').text('—');
+				$('#ord-stat-shipping').text('—');
+				$('#ord-stat-discounts').text('—');
+			}
+		});
+	}
+
+	$('#btn-count-orders').on('click', function(e) {
+		e.preventDefault();
+		countOrders();
+	});
+
+	$('#btn-orders-all-history').on('click', function(e) {
+		e.preventDefault();
+		$('#order_date_from').val('');
+		$('#order_date_to').val('');
+		countOrders();
+	});
+
+	$('.order-date-input').on('change', function() {
+		countOrders();
+	});
+
+	$('#btn-download-orders-csv').on('click', function(e) {
+		e.preventDefault();
+		const baseUrl = $(this).data('base-url');
+		const from = $('#order_date_from').val();
+		const to = $('#order_date_to').val();
+
+		let url = baseUrl;
+		if (from) {
+			url += '&date_from=' + encodeURIComponent(from);
+		}
+		if (to) {
+			url += '&date_to=' + encodeURIComponent(to);
+		}
+
+		window.location.href = url;
+	});
+
+	// Trigger calculation when clicking the tab
+	$('.prestashowoo-tabs-nav a[data-tab="tab-invoices"]').on('click', function() {
+		const currentEntity = $('#export_entity_selector').val();
+		if (currentEntity === 'products' && $('#prod-stat-total').text() === '—') {
+			countProducts();
+		} else if (currentEntity === 'invoices' && $('#inv-stat-count').text() === '—') {
+			countInvoices();
+		} else if (currentEntity === 'orders' && $('#ord-stat-count').text() === '—') {
+			countOrders();
+		}
+	});
+
+	// GitHub Updater: Manual version check via AJAX in header
+	$(document).on('click', '#prestashowoo_force_update_check_btn', function(e) {
+		e.preventDefault();
+		const $btn = $(this);
+		if ($btn.hasClass('disabled')) {
+			return;
+		}
+		const $statusText = $('#prestashowoo_updater_widget_status');
+		const $actionContainer = $('#prestashowoo_updater_widget_action');
+
+		$btn.addClass('disabled').text('Comprobando...');
+
+		$.ajax({
+			url: prestashowoo_ajax.ajax_url,
+			type: 'POST',
+			dataType: 'json',
+			data: {
+				action: 'prestashowoo_force_update_check',
+				security: prestashowoo_ajax.nonce
+			},
+			success: function(response) {
+				if (response && response.success && response.data) {
+					const data = response.data;
+					if (data.has_update) {
+						$statusText.html(
+							'<span class="updater-status-update-title">¡Nueva versión disponible!</span>' +
+							'Última versión: <strong>v' + data.new_version + '</strong>'
+						);
+						$actionContainer.html(
+							'<a href="' + data.update_url + '" class="button button-primary updater-btn-upgrade">' +
+								'Actualizar ahora' +
+							'</a>'
+						);
+					} else {
+						$statusText.html(
+							'<span class="updater-status-ok">' +
+								'<span class="updater-dot-ok"></span>' +
+								'Plugin actualizado (v' + data.current_version + ')' +
+							'</span>'
+						);
+						$btn.removeClass('disabled').text('Comprobar versión');
+						alert('Tu plugin PrestaWoo Migration PRO ya está actualizado a la última versión disponible (v' + data.current_version + ').');
+					}
+				} else {
+					const errMsg = (response && response.data && response.data.message) ? response.data.message : 'No se pudo comprobar en GitHub.';
+					$statusText.html('<span style="color:#b45309; font-weight:600;">' + errMsg + '</span>');
+					$btn.removeClass('disabled').text('Comprobar versión');
+				}
+			},
+			error: function() {
+				$btn.removeClass('disabled').text('Comprobar versión');
+				alert('Error de conexión con el servidor.');
+			}
+		});
+	});
 });

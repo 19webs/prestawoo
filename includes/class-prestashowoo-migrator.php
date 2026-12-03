@@ -41,6 +41,11 @@ class PrestaWoo_Migration_Migrator {
 		$this->db            = $db;
 		$this->shop_url      = rtrim( $shop_url, '/' );
 		$this->import_images = (bool) $import_images;
+
+		// Guarantee that all email dispatches remain completely suppressed during migration
+		if ( class_exists( 'PrestaWoo_Migration_Admin' ) ) {
+			PrestaWoo_Migration_Admin::disable_all_emails();
+		}
 	}
 
 	/**
@@ -92,8 +97,21 @@ class PrestaWoo_Migration_Migrator {
 		$product->set_name( $name );
 		$product->set_description( $description );
 		$product->set_short_description( $desc_short );
-		$product->set_status( $active ? 'publish' : 'draft' );
+		
+		$status = $active ? 'publish' : 'draft';
+		$product->set_status( $status );
 		$product->set_sku( $sku );
+
+		// Set original creation & modification dates from PrestaShop
+		$date_add = ! empty( $ps_product['date_add'] ) ? $ps_product['date_add'] : '';
+		$date_upd = ! empty( $ps_product['date_upd'] ) ? $ps_product['date_upd'] : $date_add;
+
+		if ( ! empty( $date_add ) ) {
+			$product->set_date_created( strtotime( $date_add ) );
+		}
+		if ( ! empty( $date_upd ) ) {
+			$product->set_date_modified( strtotime( $date_upd ) );
+		}
 
 		// Set dimensions and weight.
 		$weight = isset( $ps_product['weight'] ) ? (float) $ps_product['weight'] : 0.0;
@@ -206,6 +224,28 @@ class PrestaWoo_Migration_Migrator {
 		
 		if ( ! $product_id ) {
 			throw new Exception( sprintf( __( 'Failed to save product %s (%d)', 'prestashowoo-migration' ), $name, $id_product ) );
+		}
+
+		// Enforce historical dates and status directly in database so WordPress doesn't overwrite them with current time
+		if ( ! empty( $date_add ) || ! empty( $date_upd ) ) {
+			global $wpdb;
+			$p_date     = ! empty( $date_add ) ? $date_add : current_time( 'mysql' );
+			$p_date_gmt = get_gmt_from_date( $p_date );
+			$p_mod      = ! empty( $date_upd ) ? $date_upd : $p_date;
+			$p_mod_gmt  = get_gmt_from_date( $p_mod );
+
+			$wpdb->update(
+				$wpdb->posts,
+				array(
+					'post_status'       => $status,
+					'post_date'         => $p_date,
+					'post_date_gmt'     => $p_date_gmt,
+					'post_modified'     => $p_mod,
+					'post_modified_gmt' => $p_mod_gmt,
+				),
+				array( 'ID' => $product_id )
+			);
+			clean_post_cache( $product_id );
 		}
 
 		$is_new = empty( $existing_id );
@@ -443,6 +483,10 @@ class PrestaWoo_Migration_Migrator {
 	 * Imports a single customer.
 	 */
 	public function import_customer( $ps_customer ) {
+		if ( class_exists( 'PrestaWoo_Migration_Admin' ) ) {
+			PrestaWoo_Migration_Admin::disable_all_emails();
+		}
+
 		$id_customer = (int) $ps_customer['id_customer'];
 		$email       = sanitize_email( $ps_customer['email'] );
 		$firstname   = sanitize_text_field( $ps_customer['firstname'] );
@@ -584,6 +628,10 @@ class PrestaWoo_Migration_Migrator {
 	 * Imports a single order.
 	 */
 	public function import_order( $ps_order ) {
+		if ( class_exists( 'PrestaWoo_Migration_Admin' ) ) {
+			PrestaWoo_Migration_Admin::disable_all_emails();
+		}
+
 		$id_order    = (int) $ps_order['id_order'];
 		$id_customer = (int) $ps_order['id_customer'];
 		$total_paid  = (float) $ps_order['total_paid'];

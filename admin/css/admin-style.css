@@ -131,6 +131,85 @@
 	animation: syncingPulse 1.2s infinite ease-in-out;
 }
 
+.prestashowoo-version-badge {
+	font-size: 12px;
+	font-weight: 600;
+	background: #eef2ff;
+	color: #4f46e5;
+	border: 1px solid #c7d2fe;
+	padding: 2px 10px;
+	border-radius: 9999px;
+	line-height: 1.5;
+}
+
+.prestashowoo-header-actions {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	flex-wrap: wrap;
+}
+
+#prestashowoo_updater_header_container {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	background: #f8fafc;
+	padding: 6px 14px;
+	border-radius: 10px;
+	border: 1px solid #cbd5e1;
+}
+
+#prestashowoo_updater_widget_status {
+	font-size: 12px;
+	color: #334155;
+	text-align: right;
+	line-height: 1.35;
+}
+
+.updater-status-update-title {
+	display: block;
+	font-weight: 700;
+	color: #c2410c;
+}
+
+.updater-status-ok {
+	color: #15803d;
+	font-weight: 600;
+	display: inline-flex;
+	align-items: center;
+	gap: 6px;
+}
+
+.updater-dot-ok {
+	width: 7px;
+	height: 7px;
+	background: #16a34a;
+	border-radius: 50%;
+	display: inline-block;
+}
+
+.updater-status-neutral {
+	color: #475569;
+	font-weight: 600;
+}
+
+.updater-btn-upgrade {
+	background: #ea580c !important;
+	border-color: #c2410c !important;
+	color: #ffffff !important;
+	font-weight: 700 !important;
+	box-shadow: none !important;
+}
+
+.updater-btn-upgrade:hover {
+	background: #c2410c !important;
+	color: #ffffff !important;
+}
+
+.updater-btn-check {
+	font-weight: 600 !important;
+}
+
 /* Tabs Navigation Styling */
 .prestashowoo-tabs-nav {
 	display: flex;
@@ -399,6 +478,19 @@
 .stats-state-bar strong.status-idle { color: #64748b; }
 .stats-state-bar strong.status-running { color: #f59e0b; }
 .stats-state-bar strong.status-done { color: #10b981; }
+.stats-state-bar strong.status-retry {
+	color: #ea580c;
+	animation: pulseGlow 1.5s infinite;
+}
+
+@keyframes pulseGlow {
+	0%, 100% { opacity: 1; }
+	50% { opacity: 0.4; }
+}
+
+.sync-resume-card {
+	animation: fadeInSlide 0.3s ease-out;
+}
 
 .console-actions {
 	display: flex;

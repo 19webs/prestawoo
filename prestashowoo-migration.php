@@ -1,11 +1,11 @@
 <?php
 /**
  * Plugin Name: PrestaWoo Migration PRO
- * Plugin URI:  https://github.com/your-repo/prestashowoo-migration
+ * Plugin URI:  https://github.com/19webs/prestawoo
  * Description: Professional and modular migrator to import PrestaShop catalogs (1.6 to 8.x) into WooCommerce, optimized for CRM sync with unique SKUs and original source IDs.
- * Version:     1.0.2
- * Author:      Senior Software Architect
- * Author URI:  https://your-portfolio.com
+ * Version:     1.0.3
+ * Author:      19webs
+ * Author URI:  https://19webs.es
  * License:     GPL2
  * Text Domain: prestashowoo-migration
  * Domain Path: /languages
@@ -19,7 +19,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Define core constants.
-define( 'PRESTAWOO_MIGRATION_VERSION', '1.0.0' );
+define( 'PRESTAWOO_MIGRATION_VERSION', '1.0.3' );
 define( 'PRESTAWOO_MIGRATION_PATH', plugin_dir_path( __FILE__ ) );
 define( 'PRESTAWOO_MIGRATION_URL', plugin_dir_url( __FILE__ ) );
 define( 'PRESTAWOO_MIGRATION_BASENAME', plugin_basename( __FILE__ ) );

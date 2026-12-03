@@ -81,8 +81,9 @@ class PrestaWoo_Migration_Admin {
 			'prestashowoo-migration-admin-js',
 			'prestashowoo_ajax',
 			array(
-				'ajax_url' => admin_url( 'admin-ajax.php' ),
-				'nonce'    => wp_create_nonce( 'prestashowoo_migration_nonce' ),
+				'ajax_url'   => admin_url( 'admin-ajax.php' ),
+				'nonce'      => wp_create_nonce( 'prestashowoo_migration_nonce' ),
+				'checkpoint' => get_option( 'prestashowoo_sync_checkpoint', null ),
 			)
 		);
 	}
@@ -225,6 +226,53 @@ class PrestaWoo_Migration_Admin {
 	}
 
 	/**
+	 * Completely suppress and disable all outgoing emails during migration.
+	 *
+	 * Prevents WooCommerce and WordPress from emailing customers when historical orders
+	 * are imported/completed, or when customer accounts are created.
+	 */
+	public static function disable_all_emails() {
+		// 1. Universal WordPress mail blocker - absolute failsafe
+		add_filter( 'pre_wp_mail', '__return_false', 999999 );
+
+		// 2. Disable WooCommerce email notification triggers
+		add_filter( 'woocommerce_email_enabled_new_order', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_completed_order', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_processing_order', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_on_hold_order', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_new_account', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_invoice', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_note', '__return_false', 999999 );
+		add_filter( 'woocommerce_email_enabled_customer_reset_password', '__return_false', 999999 );
+
+		// 3. Remove all transactional email notifications attached to order transitions
+		remove_all_actions( 'woocommerce_order_status_pending_to_completed_notification' );
+		remove_all_actions( 'woocommerce_order_status_completed_notification' );
+		remove_all_actions( 'woocommerce_order_status_pending_to_processing_notification' );
+		remove_all_actions( 'woocommerce_order_status_processing_notification' );
+		remove_all_actions( 'woocommerce_order_status_pending_to_on-hold_notification' );
+		remove_all_actions( 'woocommerce_order_status_on-hold_notification' );
+		remove_all_actions( 'woocommerce_order_status_failed_notification' );
+		remove_all_actions( 'woocommerce_order_status_cancelled_notification' );
+		remove_all_actions( 'woocommerce_created_customer_notification' );
+
+		// 4. Disable WooCommerce email classes
+		add_filter( 'woocommerce_email_classes', '__return_empty_array', 999999 );
+
+		// 5. If WooCommerce mailer is initialized, disable each individual email object
+		if ( function_exists( 'WC' ) && WC()->mailer() ) {
+			$emails = WC()->mailer()->get_emails();
+			if ( is_array( $emails ) ) {
+				foreach ( $emails as $email ) {
+					if ( is_object( $email ) && isset( $email->enabled ) ) {
+						$email->enabled = 'no';
+					}
+				}
+			}
+		}
+	}
+
+	/**
 	 * AJAX: Batch migration execution based on selected entity.
 	 */
 	public function ajax_import_batch() {
@@ -233,6 +281,9 @@ class PrestaWoo_Migration_Admin {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			wp_send_json_error( array( 'message' => __( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) ) );
 		}
+
+		// Silence all email systems immediately before processing any records
+		self::disable_all_emails();
 
 		$offset        = isset( $_POST['offset'] ) ? (int) $_POST['offset'] : 0;
 		$limit         = isset( $_POST['limit'] ) ? (int) $_POST['limit'] : 10;
@@ -743,6 +794,45 @@ class PrestaWoo_Migration_Admin {
 	}
 
 	/**
+	 * AJAX: Save sync checkpoint for recovery.
+	 */
+	public function ajax_save_checkpoint() {
+		check_ajax_referer( 'prestashowoo_migration_nonce', 'security' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) ) );
+		}
+
+		$checkpoint = array();
+		if ( isset( $_POST['checkpoint_json'] ) ) {
+			$checkpoint = json_decode( wp_unslash( $_POST['checkpoint_json'] ), true );
+		} elseif ( isset( $_POST['checkpoint'] ) && is_array( $_POST['checkpoint'] ) ) {
+			$checkpoint = wp_unslash( $_POST['checkpoint'] );
+		}
+
+		if ( ! empty( $checkpoint ) && is_array( $checkpoint ) ) {
+			update_option( 'prestashowoo_sync_checkpoint', $checkpoint, false );
+			wp_send_json_success( array( 'saved' => true ) );
+		}
+
+		wp_send_json_error( array( 'message' => __( 'Empty checkpoint payload.', 'prestashowoo-migration' ) ) );
+	}
+
+	/**
+	 * AJAX: Clear sync checkpoint upon finish or manual discard.
+	 */
+	public function ajax_clear_checkpoint() {
+		check_ajax_referer( 'prestashowoo_migration_nonce', 'security' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) ) );
+		}
+
+		delete_option( 'prestashowoo_sync_checkpoint' );
+		wp_send_json_success( array( 'cleared' => true ) );
+	}
+
+	/**
 	 * Handle direct CSV export of customer loyalty points and vouchers for CRM.
 	 */
 	public function handle_export_loyalty_csv() {
@@ -892,6 +982,570 @@ class PrestaWoo_Migration_Admin {
 	}
 
 	/**
+	 * AJAX: Count invoices and calculate financial totals in a given date range.
+	 */
+	public function ajax_count_invoices() {
+		check_ajax_referer( 'prestashowoo_migration_nonce', 'security' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) ) );
+		}
+
+		$settings = get_option( 'prestashowoo_migration_settings', array() );
+		if ( empty( $settings ) || empty( $settings['db_host'] ) ) {
+			wp_send_json_error( array( 'message' => __( 'No configurations saved.', 'prestashowoo-migration' ) ) );
+		}
+
+		$date_from_val = ! empty( $_POST['date_from'] ) ? sanitize_text_field( $_POST['date_from'] ) : '';
+		$date_to_val   = ! empty( $_POST['date_to'] ) ? sanitize_text_field( $_POST['date_to'] ) : '';
+
+		$date_from = ! empty( $date_from_val ) ? $date_from_val . ' 00:00:00' : '1970-01-01 00:00:00';
+		$date_to   = ! empty( $date_to_val ) ? $date_to_val . ' 23:59:59' : '2099-12-31 23:59:59';
+
+		try {
+			$db = new PrestaWoo_Migration_DB(
+				$settings['db_host'],
+				$settings['db_user'],
+				$settings['db_pass'],
+				$settings['db_name'],
+				$settings['db_prefix'],
+				$settings['db_port']
+			);
+
+			$summary = $db->get_invoices_summary( $date_from, $date_to );
+
+			wp_send_json_success( array(
+				'total'                 => $summary['total'],
+				'base_total_formatted'  => number_format( $summary['base_total'], 2, ',', '.' ) . ' €',
+				'iva_total_formatted'   => number_format( $summary['iva_total'], 2, ',', '.' ) . ' €',
+				'grand_total_formatted' => number_format( $summary['grand_total'], 2, ',', '.' ) . ' €',
+				'min_date'              => $summary['min_date'],
+				'max_date'              => $summary['max_date'],
+				'global_total'          => $summary['global_total'],
+				'global_min_date'       => $summary['global_min_date'],
+				'global_max_date'       => $summary['global_max_date'],
+				'source'                => isset( $summary['source'] ) ? $summary['source'] : 'order_invoice',
+			) );
+		} catch ( Exception $e ) {
+			wp_send_json_error( array( 'message' => $e->getMessage() ) );
+		}
+	}
+
+	/**
+	 * Direct CSV export endpoint for PrestaShop Invoices (Contabilidad y Fiscalidad).
+	 */
+	public function handle_export_invoices_csv() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) );
+		}
+
+		check_admin_referer( 'prestashowoo_export_invoices_csv_nonce' );
+
+		$settings = get_option( 'prestashowoo_migration_settings', array() );
+		if ( empty( $settings ) || empty( $settings['db_host'] ) ) {
+			wp_die( esc_html__( 'Database configuration settings are missing. Please configure credentials first.', 'prestashowoo-migration' ) );
+		}
+
+		$date_from_val = ! empty( $_REQUEST['date_from'] ) ? sanitize_text_field( $_REQUEST['date_from'] ) : '';
+		$date_to_val   = ! empty( $_REQUEST['date_to'] ) ? sanitize_text_field( $_REQUEST['date_to'] ) : '';
+
+		$date_from = ! empty( $date_from_val ) ? $date_from_val . ' 00:00:00' : '1970-01-01 00:00:00';
+		$date_to   = ! empty( $date_to_val ) ? $date_to_val . ' 23:59:59' : '2099-12-31 23:59:59';
+		$id_lang   = ! empty( $settings['id_lang'] ) ? (int) $settings['id_lang'] : 1;
+
+		try {
+			$db = new PrestaWoo_Migration_DB(
+				$settings['db_host'],
+				$settings['db_user'],
+				$settings['db_pass'],
+				$settings['db_name'],
+				$settings['db_prefix'],
+				$settings['db_port']
+			);
+
+			$invoices = $db->get_invoices_for_export( $date_from, $date_to, $id_lang );
+
+			if ( empty( $invoices ) ) {
+				$summary = $db->get_invoices_summary( '1970-01-01 00:00:00', '2099-12-31 23:59:59' );
+				$msg = '<h3>' . esc_html__( 'No se encontraron facturas en el rango seleccionado', 'prestashowoo-migration' ) . '</h3>';
+				$msg .= '<p>' . esc_html__( 'La consulta no devolvió ninguna factura para las fechas indicadas.', 'prestashowoo-migration' ) . '</p>';
+				if ( ! empty( $summary['global_total'] ) && $summary['global_total'] > 0 ) {
+					$msg .= '<p>' . sprintf(
+						esc_html__( 'En la base de datos de PrestaShop hay un total de %1$s facturas registradas entre el %2$s y el %3$s.', 'prestashowoo-migration' ),
+						'<strong>' . intval( $summary['global_total'] ) . '</strong>',
+						'<strong>' . esc_html( substr( $summary['global_min_date'], 0, 10 ) ) . '</strong>',
+						'<strong>' . esc_html( substr( $summary['global_max_date'], 0, 10 ) ) . '</strong>'
+					) . '</p>';
+					$msg .= '<p style="margin-top:12px;"><strong>' . esc_html__( 'Sugerencia:', 'prestashowoo-migration' ) . '</strong> ' . esc_html__( 'Regrese y deje las fechas "Desde" y "Hasta" en blanco o pulse "Todo el Histórico" para descargar todas las facturas.', 'prestashowoo-migration' ) . '</p>';
+				} else {
+					$msg .= '<p>' . esc_html__( 'Tampoco se detectaron facturas en todo el histórico de su tienda PrestaShop.', 'prestashowoo-migration' ) . '</p>';
+				}
+				$msg .= '<p style="margin-top:20px;"><a href="javascript:history.back()" class="button button-primary">' . esc_html__( '« Volver atrás', 'prestashowoo-migration' ) . '</a></p>';
+				wp_die( $msg, esc_html__( 'Sin facturas para exportar', 'prestashowoo-migration' ), array( 'back_link' => true ) );
+			}
+
+			$filename_dates = ( ! empty( $date_from_val ) || ! empty( $date_to_val ) ) 
+				? ( ( $date_from_val ? $date_from_val : 'inicio' ) . '_a_' . ( $date_to_val ? $date_to_val : 'hoy' ) )
+				: 'completo';
+			$filename = 'facturas_prestashop_' . $filename_dates . '_' . gmdate( 'Y-m-d_H-i-s' ) . '.csv';
+
+			// Clean output buffer to ensure no stray output corrupts the CSV
+			while ( ob_get_level() ) {
+				ob_end_clean();
+			}
+
+			header( 'Content-Type: text/csv; charset=utf-8' );
+			header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
+			header( 'Pragma: no-cache' );
+			header( 'Expires: 0' );
+
+			$output = fopen( 'php://output', 'w' );
+			if ( ! $output ) {
+				wp_die( esc_html__( 'Failed to open output stream.', 'prestashowoo-migration' ) );
+			}
+
+			// Prepend UTF-8 BOM for clean encoding in Excel and accounting software
+			fputs( $output, "\xEF\xBB\xBF" );
+
+			// Semicolon separator for European Excel compatibility
+			$delimiter = ';';
+
+			// CSV Headers
+			fputcsv( $output, array(
+				'ID Factura PS',
+				'Numero Factura Completo',
+				'Numero Correlativo',
+				'Prefijo Factura',
+				'Fecha Emision Factura',
+				'ID Pedido PS',
+				'Referencia Pedido',
+				'Estado Pedido',
+				'Metodo de Pago',
+				'CIF / NIF / DNI',
+				'NIF Intracomunitario (VAT)',
+				'Empresa / Razon Social',
+				'Nombre Titular Facturacion',
+				'Apellidos Titular Facturacion',
+				'Titular o Razon Social',
+				'Email Cliente',
+				'Telefono Contacto',
+				'Direccion Facturacion',
+				'Direccion Linea 2',
+				'Codigo Postal',
+				'Ciudad',
+				'Provincia',
+				'Pais',
+				'Codigo ISO Pais',
+				'Base Imponible Productos',
+				'Descuentos Sin IVA',
+				'Envio Sin IVA',
+				'Base Imponible Total',
+				'Cuota IVA Total',
+				'Desglose Impuestos',
+				'Total Factura Con IVA',
+				'Moneda',
+			), $delimiter );
+
+			foreach ( $invoices as $inv ) {
+				$company   = trim( $inv['company'] );
+				$firstname = trim( $inv['firstname'] );
+				$lastname  = trim( $inv['lastname'] );
+				$fullname  = trim( $firstname . ' ' . $lastname );
+				$titular   = ! empty( $company ) ? $company : $fullname;
+
+				fputcsv( $output, array(
+					$inv['id_order_invoice'],
+					$inv['formatted_invoice_number'],
+					$inv['invoice_number'],
+					$inv['invoice_prefix'],
+					$inv['invoice_date'],
+					$inv['id_order'],
+					$inv['order_reference'],
+					$inv['order_status'],
+					$inv['payment_method'],
+					$inv['cif_nif'],
+					$inv['vat_number'],
+					$company,
+					$firstname,
+					$lastname,
+					$titular,
+					$inv['email'],
+					$inv['phone'],
+					$inv['address1'],
+					$inv['address2'],
+					$inv['postcode'],
+					$inv['city'],
+					$inv['state_name'],
+					$inv['country_name'],
+					$inv['country_iso'],
+					number_format( (float) $inv['products_tax_excl'], 2, '.', '' ),
+					number_format( (float) $inv['discounts_tax_excl'], 2, '.', '' ),
+					number_format( (float) $inv['shipping_tax_excl'], 2, '.', '' ),
+					number_format( (float) $inv['total_tax_excl'], 2, '.', '' ),
+					number_format( (float) $inv['total_tax'], 2, '.', '' ),
+					$inv['tax_breakdown'],
+					number_format( (float) $inv['total_tax_incl'], 2, '.', '' ),
+					$inv['currency_iso'],
+				), $delimiter );
+			}
+
+			fclose( $output );
+			exit;
+
+		} catch ( Exception $e ) {
+			wp_die( sprintf( esc_html__( 'Error exporting invoices CSV: %s', 'prestashowoo-migration' ), esc_html( $e->getMessage() ) ) );
+		}
+	}
+
+	/**
+	 * AJAX: Count products and inventory statistics for export.
+	 */
+	public function ajax_count_products_export() {
+		check_ajax_referer( 'prestashowoo_migration_nonce', 'security' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) ) );
+		}
+
+		$settings = get_option( 'prestashowoo_migration_settings', array() );
+		if ( empty( $settings ) || empty( $settings['db_host'] ) ) {
+			wp_send_json_error( array( 'message' => __( 'No configurations saved.', 'prestashowoo-migration' ) ) );
+		}
+
+		try {
+			$db = new PrestaWoo_Migration_DB(
+				$settings['db_host'],
+				$settings['db_user'],
+				$settings['db_pass'],
+				$settings['db_name'],
+				$settings['db_prefix'],
+				$settings['db_port']
+			);
+
+			$summary = $db->get_products_export_summary();
+
+			wp_send_json_success( array(
+				'total_products'     => $summary['total_products'],
+				'active_products'    => $summary['active_products'],
+				'total_combinations' => $summary['total_combinations'],
+				'total_stock'        => $summary['total_stock'],
+			) );
+		} catch ( Exception $e ) {
+			wp_send_json_error( array( 'message' => $e->getMessage() ) );
+		}
+	}
+
+	/**
+	 * Direct CSV export endpoint for PrestaShop Products with cost prices, stock, margins, and combinations.
+	 */
+	public function handle_export_products_csv() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) );
+		}
+
+		check_admin_referer( 'prestashowoo_export_products_csv_nonce' );
+
+		$settings = get_option( 'prestashowoo_migration_settings', array() );
+		if ( empty( $settings ) || empty( $settings['db_host'] ) ) {
+			wp_die( esc_html__( 'Database configuration settings are missing. Please configure credentials first.', 'prestashowoo-migration' ) );
+		}
+
+		$id_lang              = ! empty( $settings['id_lang'] ) ? (int) $settings['id_lang'] : 1;
+		$active_only          = ! empty( $_REQUEST['active_only'] ) && (int) $_REQUEST['active_only'] === 1;
+		$include_combinations = ! isset( $_REQUEST['include_combinations'] ) || (int) $_REQUEST['include_combinations'] === 1;
+
+		try {
+			$db = new PrestaWoo_Migration_DB(
+				$settings['db_host'],
+				$settings['db_user'],
+				$settings['db_pass'],
+				$settings['db_name'],
+				$settings['db_prefix'],
+				$settings['db_port']
+			);
+
+			$products = $db->get_products_for_export( $id_lang, $active_only, $include_combinations );
+
+			if ( empty( $products ) ) {
+				$msg = '<h3>' . esc_html__( 'No se encontraron productos para exportar', 'prestashowoo-migration' ) . '</h3>';
+				$msg .= '<p>' . esc_html__( 'La consulta no devolvió ningún producto en la base de datos de PrestaShop.', 'prestashowoo-migration' ) . '</p>';
+				$msg .= '<p style="margin-top:20px;"><a href="javascript:history.back()" class="button button-primary">' . esc_html__( '« Volver atrás', 'prestashowoo-migration' ) . '</a></p>';
+				wp_die( $msg, esc_html__( 'Sin productos para exportar', 'prestashowoo-migration' ), array( 'back_link' => true ) );
+			}
+
+			$filter_tag = $active_only ? 'solo_activos' : 'todos';
+			$filename = 'productos_prestashop_' . $filter_tag . '_' . gmdate( 'Y-m-d_H-i-s' ) . '.csv';
+
+			while ( ob_get_level() ) {
+				ob_end_clean();
+			}
+
+			header( 'Content-Type: text/csv; charset=utf-8' );
+			header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
+			header( 'Pragma: no-cache' );
+			header( 'Expires: 0' );
+
+			$output = fopen( 'php://output', 'w' );
+			if ( ! $output ) {
+				wp_die( esc_html__( 'Failed to open output stream.', 'prestashowoo-migration' ) );
+			}
+
+			// UTF-8 BOM
+			fputs( $output, "\xEF\xBB\xBF" );
+			$delimiter = ';';
+
+			// CSV Headers
+			fputcsv( $output, array(
+				'ID Producto',
+				'ID Variacion',
+				'Tipo',
+				'Nombre Producto',
+				'Variacion / Atributos',
+				'Referencia',
+				'Referencia Proveedor',
+				'Codigo EAN13',
+				'Codigo UPC',
+				'Marca / Fabricante',
+				'Categoria Principal',
+				'Estado',
+				'Precio Coste Sin IVA',
+				'PVP Venta Sin IVA',
+				'% IVA',
+				'PVP Venta Con IVA',
+				'Margen Comercial (€)',
+				'Margen Comercial (%)',
+				'Stock Disponible',
+				'Peso (kg)',
+				'Fecha Creacion',
+				'Fecha Modificacion',
+			), $delimiter );
+
+			foreach ( $products as $p ) {
+				fputcsv( $output, array(
+					$p['id_product'],
+					$p['id_product_attribute'],
+					$p['type'],
+					$p['product_name'],
+					$p['combination_name'],
+					$p['reference'],
+					$p['supplier_reference'],
+					$p['ean13'],
+					$p['upc'],
+					$p['manufacturer_name'],
+					$p['category_name'],
+					$p['status'],
+					number_format( (float) $p['wholesale_price'], 2, '.', '' ),
+					number_format( (float) $p['price_tax_excl'], 2, '.', '' ),
+					number_format( (float) $p['tax_rate'], 1, '.', '' ) . '%',
+					number_format( (float) $p['price_tax_incl'], 2, '.', '' ),
+					number_format( (float) $p['margin_amount'], 2, '.', '' ),
+					number_format( (float) $p['margin_percent'], 1, '.', '' ) . '%',
+					$p['stock'],
+					number_format( (float) $p['weight'], 2, '.', '' ),
+					$p['date_add'],
+					$p['date_upd'],
+				), $delimiter );
+			}
+
+			fclose( $output );
+			exit;
+
+		} catch ( Exception $e ) {
+			wp_die( sprintf( esc_html__( 'Error exporting products CSV: %s', 'prestashowoo-migration' ), esc_html( $e->getMessage() ) ) );
+		}
+	}
+
+	/**
+	 * AJAX: Count orders and turnover in a given date range.
+	 */
+	public function ajax_count_orders_export() {
+		check_ajax_referer( 'prestashowoo_migration_nonce', 'security' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) ) );
+		}
+
+		$settings = get_option( 'prestashowoo_migration_settings', array() );
+		if ( empty( $settings ) || empty( $settings['db_host'] ) ) {
+			wp_send_json_error( array( 'message' => __( 'No configurations saved.', 'prestashowoo-migration' ) ) );
+		}
+
+		$date_from_val = ! empty( $_POST['date_from'] ) ? sanitize_text_field( $_POST['date_from'] ) : '';
+		$date_to_val   = ! empty( $_POST['date_to'] ) ? sanitize_text_field( $_POST['date_to'] ) : '';
+
+		$date_from = ! empty( $date_from_val ) ? $date_from_val . ' 00:00:00' : '1970-01-01 00:00:00';
+		$date_to   = ! empty( $date_to_val ) ? $date_to_val . ' 23:59:59' : '2099-12-31 23:59:59';
+
+		try {
+			$db = new PrestaWoo_Migration_DB(
+				$settings['db_host'],
+				$settings['db_user'],
+				$settings['db_pass'],
+				$settings['db_name'],
+				$settings['db_prefix'],
+				$settings['db_port']
+			);
+
+			$summary = $db->get_orders_export_summary( $date_from, $date_to );
+
+			wp_send_json_success( array(
+				'total'                     => $summary['total'],
+				'total_sales_formatted'     => number_format( $summary['total_sales'], 2, ',', '.' ) . ' €',
+				'total_shipping_formatted'  => number_format( $summary['total_shipping'], 2, ',', '.' ) . ' €',
+				'total_discounts_formatted' => number_format( $summary['total_discounts'], 2, ',', '.' ) . ' €',
+				'min_date'                  => $summary['min_date'],
+				'max_date'                  => $summary['max_date'],
+				'global_total'              => $summary['global_total'],
+				'global_min_date'           => $summary['global_min_date'],
+				'global_max_date'           => $summary['global_max_date'],
+			) );
+		} catch ( Exception $e ) {
+			wp_send_json_error( array( 'message' => $e->getMessage() ) );
+		}
+	}
+
+	/**
+	 * Direct CSV export endpoint for PrestaShop Orders (Histórico de Pedidos).
+	 */
+	public function handle_export_orders_csv() {
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'Forbidden: Insufficient privileges.', 'prestashowoo-migration' ) );
+		}
+
+		check_admin_referer( 'prestashowoo_export_orders_csv_nonce' );
+
+		$settings = get_option( 'prestashowoo_migration_settings', array() );
+		if ( empty( $settings ) || empty( $settings['db_host'] ) ) {
+			wp_die( esc_html__( 'Database configuration settings are missing. Please configure credentials first.', 'prestashowoo-migration' ) );
+		}
+
+		$date_from_val = ! empty( $_REQUEST['date_from'] ) ? sanitize_text_field( $_REQUEST['date_from'] ) : '';
+		$date_to_val   = ! empty( $_REQUEST['date_to'] ) ? sanitize_text_field( $_REQUEST['date_to'] ) : '';
+
+		$date_from = ! empty( $date_from_val ) ? $date_from_val . ' 00:00:00' : '1970-01-01 00:00:00';
+		$date_to   = ! empty( $date_to_val ) ? $date_to_val . ' 23:59:59' : '2099-12-31 23:59:59';
+		$id_lang   = ! empty( $settings['id_lang'] ) ? (int) $settings['id_lang'] : 1;
+
+		try {
+			$db = new PrestaWoo_Migration_DB(
+				$settings['db_host'],
+				$settings['db_user'],
+				$settings['db_pass'],
+				$settings['db_name'],
+				$settings['db_prefix'],
+				$settings['db_port']
+			);
+
+			$orders = $db->get_orders_for_export( $date_from, $date_to, $id_lang );
+
+			if ( empty( $orders ) ) {
+				$summary = $db->get_orders_export_summary( '1970-01-01 00:00:00', '2099-12-31 23:59:59' );
+				$msg = '<h3>' . esc_html__( 'No se encontraron pedidos en el rango seleccionado', 'prestashowoo-migration' ) . '</h3>';
+				$msg .= '<p>' . esc_html__( 'La consulta no devolvió ningún pedido para las fechas indicadas.', 'prestashowoo-migration' ) . '</p>';
+				if ( ! empty( $summary['global_total'] ) && $summary['global_total'] > 0 ) {
+					$msg .= '<p>' . sprintf(
+						esc_html__( 'En la base de datos de PrestaShop hay un total de %1$s pedidos registrados entre el %2$s y el %3$s.', 'prestashowoo-migration' ),
+						'<strong>' . intval( $summary['global_total'] ) . '</strong>',
+						'<strong>' . esc_html( substr( $summary['global_min_date'], 0, 10 ) ) . '</strong>',
+						'<strong>' . esc_html( substr( $summary['global_max_date'], 0, 10 ) ) . '</strong>'
+					) . '</p>';
+					$msg .= '<p style="margin-top:12px;"><strong>' . esc_html__( 'Sugerencia:', 'prestashowoo-migration' ) . '</strong> ' . esc_html__( 'Regrese y deje las fechas vacías o pulse "Todo el Histórico" para descargar todos los pedidos.', 'prestashowoo-migration' ) . '</p>';
+				}
+				$msg .= '<p style="margin-top:20px;"><a href="javascript:history.back()" class="button button-primary">' . esc_html__( '« Volver atrás', 'prestashowoo-migration' ) . '</a></p>';
+				wp_die( $msg, esc_html__( 'Sin pedidos para exportar', 'prestashowoo-migration' ), array( 'back_link' => true ) );
+			}
+
+			$filename_dates = ( ! empty( $date_from_val ) || ! empty( $date_to_val ) ) 
+				? ( ( $date_from_val ? $date_from_val : 'inicio' ) . '_a_' . ( $date_to_val ? $date_to_val : 'hoy' ) )
+				: 'completo';
+			$filename = 'pedidos_prestashop_' . $filename_dates . '_' . gmdate( 'Y-m-d_H-i-s' ) . '.csv';
+
+			while ( ob_get_level() ) {
+				ob_end_clean();
+			}
+
+			header( 'Content-Type: text/csv; charset=utf-8' );
+			header( 'Content-Disposition: attachment; filename="' . $filename . '"' );
+			header( 'Pragma: no-cache' );
+			header( 'Expires: 0' );
+
+			$output = fopen( 'php://output', 'w' );
+			if ( ! $output ) {
+				wp_die( esc_html__( 'Failed to open output stream.', 'prestashowoo-migration' ) );
+			}
+
+			// UTF-8 BOM
+			fputs( $output, "\xEF\xBB\xBF" );
+			$delimiter = ';';
+
+			// CSV Headers
+			fputcsv( $output, array(
+				'ID Pedido',
+				'Referencia Pedido',
+				'Fecha Pedido',
+				'Estado Pedido',
+				'Metodo de Pago',
+				'ID Cliente',
+				'Nombre Cliente',
+				'Apellidos Cliente',
+				'Email Cliente',
+				'Empresa / Razon Social',
+				'CIF / NIF',
+				'Telefono Contacto',
+				'Direccion de Envio',
+				'Direccion de Facturacion',
+				'Numero Factura',
+				'Fecha Factura',
+				'Total Productos Sin IVA',
+				'Total Productos Con IVA',
+				'Total Descuentos Con IVA',
+				'Envio Sin IVA',
+				'Envio Con IVA',
+				'Base Imponible Total Sin IVA',
+				'Total Impuestos',
+				'Total Pedido Con IVA',
+				'Moneda',
+			), $delimiter );
+
+			foreach ( $orders as $ord ) {
+				fputcsv( $output, array(
+					$ord['id_order'],
+					$ord['order_reference'],
+					$ord['order_date'],
+					$ord['order_status'],
+					$ord['payment_method'],
+					$ord['id_customer'],
+					$ord['firstname'],
+					$ord['lastname'],
+					$ord['email'],
+					$ord['company'],
+					$ord['cif_nif'],
+					$ord['phone'],
+					$ord['shipping_address'],
+					$ord['invoice_address'],
+					$ord['formatted_invoice_number'],
+					$ord['invoice_date'],
+					number_format( (float) $ord['products_tax_excl'], 2, '.', '' ),
+					number_format( (float) $ord['products_tax_incl'], 2, '.', '' ),
+					number_format( (float) $ord['discounts_tax_incl'], 2, '.', '' ),
+					number_format( (float) $ord['shipping_tax_excl'], 2, '.', '' ),
+					number_format( (float) $ord['shipping_tax_incl'], 2, '.', '' ),
+					number_format( (float) $ord['total_paid_tax_excl'], 2, '.', '' ),
+					number_format( (float) $ord['total_tax'], 2, '.', '' ),
+					number_format( (float) $ord['total_paid_tax_incl'], 2, '.', '' ),
+					$ord['currency_iso'],
+				), $delimiter );
+			}
+
+			fclose( $output );
+			exit;
+
+		} catch ( Exception $e ) {
+			wp_die( sprintf( esc_html__( 'Error exporting orders CSV: %s', 'prestashowoo-migration' ), esc_html( $e->getMessage() ) ) );
+		}
+	}
+
+	/**
 	 * Add Loyalty Points column to Users list table.
 	 */
 	public function add_loyalty_points_user_column( $columns ) {
@@ -944,5 +1598,85 @@ class PrestaWoo_Migration_Admin {
 			update_user_meta( $user_id, 'loyalty_points', $points );
 			update_user_meta( $user_id, '_loyalty_points', $points );
 		}
+	}
+
+	/**
+	 * Handle manual GET fallback request to force GitHub update check.
+	 */
+	public function handle_force_update_check() {
+		if ( ! isset( $_GET['prestashowoo_force_update_check'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+			return;
+		}
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_die( esc_html__( 'No tienes permisos suficientes.', 'prestashowoo-migration' ) );
+		}
+
+		delete_transient( 'prestawoo_github_update_check' );
+		delete_site_transient( 'update_plugins' );
+
+		if ( class_exists( 'PrestaWoo_Updater' ) ) {
+			PrestaWoo_Updater::get_instance()->get_latest_github_release( true );
+		}
+
+		$redirect_url = add_query_arg(
+			array(
+				'page'                       => 'prestashowoo-migration',
+				'prestashowoo_update_checked' => '1',
+			),
+			admin_url( 'admin.php' )
+		);
+		wp_safe_redirect( $redirect_url );
+		exit;
+	}
+
+	/**
+	 * AJAX: Fuerza la comprobación de actualizaciones desde GitHub y devuelve el estado actual.
+	 */
+	public function ajax_force_update_check() {
+		check_ajax_referer( 'prestashowoo_migration_nonce', 'security' );
+
+		if ( ! current_user_can( 'manage_options' ) ) {
+			wp_send_json_error( array( 'message' => __( 'No tienes permisos suficientes.', 'prestashowoo-migration' ) ) );
+		}
+
+		delete_transient( 'prestawoo_github_update_check' );
+		delete_site_transient( 'update_plugins' );
+
+		$new_version = '';
+		$release     = false;
+		$error_msg   = '';
+		$plugin_slug = defined( 'PRESTAWOO_MIGRATION_BASENAME' ) ? PRESTAWOO_MIGRATION_BASENAME : 'prestawoo/prestashowoo-migration.php';
+
+		if ( class_exists( 'PrestaWoo_Updater' ) ) {
+			$updater     = PrestaWoo_Updater::get_instance();
+			$plugin_slug = $updater->get_plugin_slug();
+			$release     = $updater->get_latest_github_release( true );
+			if ( $release && ! empty( $release['version'] ) ) {
+				$new_version = $release['version'];
+			} else {
+				$error_msg = $updater->get_last_error();
+			}
+		}
+
+		if ( ! $release ) {
+			wp_send_json_error( array(
+				'current_version' => PRESTAWOO_MIGRATION_VERSION,
+				'message'         => ! empty( $error_msg ) ? $error_msg : __( 'No se pudo obtener la última versión desde GitHub.', 'prestashowoo-migration' ),
+			) );
+		}
+
+		$has_update = ! empty( $new_version ) && version_compare( PRESTAWOO_MIGRATION_VERSION, $new_version, '<' );
+		$update_url = wp_nonce_url(
+			self_admin_url( 'update.php?action=upgrade-plugin&plugin=' . rawurlencode( $plugin_slug ) ),
+			'upgrade-plugin_' . $plugin_slug
+		);
+
+		wp_send_json_success( array(
+			'has_update'      => $has_update,
+			'current_version' => PRESTAWOO_MIGRATION_VERSION,
+			'new_version'     => $new_version,
+			'update_url'      => $update_url,
+		) );
 	}
 }
